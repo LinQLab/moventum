@@ -1,0 +1,171 @@
+/**
+ * Moventum Barrel — SQLite 持久层。
+ *
+ * 复用 src/barrel/sqlite.ts 的 openDatabase（node:sqlite + WAL + MOVENTUM_DATA_DIR）。
+ * 本模块负责执行 schema.sql 建表和提供 CRUD 接口。
+ */
+
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { openDatabase, run, get, all } from "./sqlite.ts";
+
+type DB = ReturnType<typeof openDatabase>;
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+
+// ── 建表 ─────────────────────────────────────────────────
+export function initBarrel(): DB {
+  const db = openDatabase("moventum.sqlite");
+  const schemaPath = join(__dirname, "schema.sql");
+  const schema = readFileSync(schemaPath, "utf-8");
+  db.exec(schema);
+  return db;
+}
+
+// ── 工作流定义 ───────────────────────────────────────────
+export function insertDefinition(
+  db: DB,
+  def: { id: string; name: string; description?: string; version?: string; definition: string },
+) {
+  run(
+    db,
+    `INSERT INTO workflow_definitions (id, name, description, version, definition)
+     VALUES (?, ?, ?, ?, ?)`,
+    [def.id, def.name, def.description ?? null, def.version ?? "1.0.0", def.definition],
+  );
+}
+
+export function getDefinition(db: DB, id: string) {
+  return get(db, "SELECT * FROM workflow_definitions WHERE id = ?", [id]);
+}
+
+// ── 工作流实例 ───────────────────────────────────────────
+export function insertInstance(
+  db: DB,
+  instance: {
+    id: string;
+    workflow_id: string;
+    status?: string;
+    current_node_id?: string;
+    inputs?: string;
+    trace_id?: string;
+  },
+) {
+  run(
+    db,
+    `INSERT INTO workflow_instances (id, workflow_id, status, current_node_id, inputs, trace_id)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [
+      instance.id,
+      instance.workflow_id,
+      instance.status ?? "new",
+      instance.current_node_id ?? null,
+      instance.inputs ?? "{}",
+      instance.trace_id ?? null,
+    ],
+  );
+}
+
+export function getInstance(db: DB, id: string) {
+  return get(db, "SELECT * FROM workflow_instances WHERE id = ?", [id]);
+}
+
+export function updateInstanceStatus(
+  db: DB,
+  id: string,
+  status: string,
+  currentNodeId?: string,
+) {
+  if (currentNodeId !== undefined) {
+    run(db, "UPDATE workflow_instances SET status = ?, current_node_id = ? WHERE id = ?", [
+      status,
+      currentNodeId,
+      id,
+    ]);
+  } else {
+    run(db, "UPDATE workflow_instances SET status = ? WHERE id = ?", [status, id]);
+  }
+}
+
+// ── 节点执行（幂等）──────────────────────────────────────
+export function insertNodeExecution(
+  db: DB,
+  exec: {
+    id: string;
+    instance_id: string;
+    node_id: string;
+    node_type: string;
+    status: string;
+    input?: string;
+    output?: string;
+    duration_ms?: number;
+    attempt?: number;
+  },
+) {
+  run(
+    db,
+    `INSERT INTO node_executions (id, instance_id, node_id, node_type, status, input, output, duration_ms, attempt)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      exec.id,
+      exec.instance_id,
+      exec.node_id,
+      exec.node_type,
+      exec.status,
+      exec.input ?? "{}",
+      exec.output ?? "{}",
+      exec.duration_ms ?? 0,
+      exec.attempt ?? 1,
+    ],
+  );
+}
+
+export function getNodeExecutions(db: DB, instanceId: string) {
+  return all(db, "SELECT * FROM node_executions WHERE instance_id = ? ORDER BY timestamp", [
+    instanceId,
+  ]);
+}
+
+// ── 审批记录 ─────────────────────────────────────────────
+export function insertApproval(
+  db: DB,
+  approval: {
+    id: string;
+    instance_id: string;
+    node_id: string;
+    decision?: string;
+    decided_by?: string;
+    reason?: string;
+  },
+) {
+  run(
+    db,
+    `INSERT INTO approvals (id, instance_id, node_id, decision, decided_by, reason)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [
+      approval.id,
+      approval.instance_id,
+      approval.node_id,
+      approval.decision ?? "pending",
+      approval.decided_by ?? null,
+      approval.reason ?? null,
+    ],
+  );
+}
+
+export function getApproval(db: DB, instanceId: string) {
+  return get(
+    db,
+    "SELECT * FROM approvals WHERE instance_id = ? ORDER BY created_at DESC LIMIT 1",
+    [instanceId],
+  );
+}
+
+// ── 测试辅助 ─────────────────────────────────────────────
+export function clearAll(db: DB) {
+  run(db, "DELETE FROM approvals");
+  run(db, "DELETE FROM node_executions");
+  run(db, "DELETE FROM workflow_instances");
+  run(db, "DELETE FROM workflow_definitions");
+}

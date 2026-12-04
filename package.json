@@ -1,0 +1,19 @@
+{
+  "name": "moventum",
+  "version": "0.1.0",
+  "description": "Moventum — 可重放、可审计、可回滚的本地工作流引擎（AgentForge 组合）",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "init:barrel": "node scripts/init-barrel.mjs",
+    "test": "node tests/barrel-test.mjs && node tests/train-test.mjs && node tests/state-test.mjs && node tests/engine-test.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  }
+}
