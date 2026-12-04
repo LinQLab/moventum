@@ -9,7 +9,7 @@
   },
   "scripts": {
     "init:barrel": "node scripts/init-barrel.mjs",
-    "test": "node tests/barrel-test.mjs && node tests/train-test.mjs && node tests/state-test.mjs && node tests/engine-test.mjs",
+    "test": "node tests/barrel-test.mjs && node tests/train-test.mjs && node tests/state-test.mjs && node tests/engine-test.mjs && node tests/tick-test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
