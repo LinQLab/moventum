@@ -229,6 +229,17 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
 
+    if (command === "serve") {
+      const parsed = parseArgs({
+        args: rest,
+        options: { port: { type: "string", default: "7788" } },
+      });
+      const { startServe } = await import("../serve/server.ts");
+      const handle = await startServe({ port: Number(parsed.values.port ?? 7788) });
+      console.log(`moventum webui  →  http://127.0.0.1:${handle.port}  (ctrl+c to stop)`);
+      return 0; // server.listen 持有活跃句柄，进程不会退出
+    }
+
     console.error(`moventum — local workflow engine
 usage:
   moventum init                              apply schema (idempotent)
@@ -236,7 +247,8 @@ usage:
   moventum list [--limit N]                  recent instances
   moventum show <instanceId>                 instance detail + node timeline
   moventum approve <instanceId> <allow|deny> resolve HITL approval and resume
-  moventum recover <instanceId>              recover a crashed/killed instance`);
+  moventum recover <instanceId>              recover a crashed/killed instance
+  moventum serve [--port N]                  start local webui (default port 7788)`);
     return command ? 2 : 0;
   } catch (err) {
     console.error(`error: ${err instanceof Error ? err.message : String(err)}`);

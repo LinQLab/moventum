@@ -25,6 +25,16 @@ node src/cli/cli.ts approve <instanceId> allow
 # ✓ success
 ```
 
+## WebUI（免装浏览器界面）
+
+```bash
+node src/cli/cli.ts serve            # → http://127.0.0.1:7788
+```
+
+- **时间线/网格**：实例一览 + 节点执行时间线，waiting 实例第一屏内联 **Allow / Deny** 按钮；
+- **代码即流程**：`＋ New Run` 粘贴工作流 JSON 直接执行（内置两个示例）；
+- 崩溃实例一键 **Recover**；零依赖（node:http + 单文件 HTML），只绑 127.0.0.1，离线可用。
+
 ## CLI 命令
 
 | 命令 | 作用 |
@@ -58,7 +68,8 @@ node src/cli/cli.ts approve <instanceId> allow
 | **Strike** | `src/strike/` | 实例级事件上报（队列化，失败重试不阻塞引擎） |
 | **Tick** | `src/tick/` | 事件源适配层（`adapters/` 放官方适配器） |
 | **Nodes** | `src/nodes/` | 内置节点包（上表六个，宿主可全部替换） |
-| **CLI** | `src/cli/` | 五命令，无代码跑通全流程 |
+| **CLI** | `src/cli/` | 六命令（含 serve），无代码跑通全流程 |
+| **Serve** | `src/serve/` | WebUI（零依赖单文件 HTML，默认 127.0.0.1:7788） |
 
 ## 作为库嵌入（宿主接入）
 

@@ -1,0 +1,192 @@
+/**
+ * Moventum WebUI — `moventum serve` 本地服务。
+ *
+ * 零依赖（node:http + 单文件 HTML），默认只绑 127.0.0.1（本地信任模型）。
+ *
+ *   GET  /                            单文件 WebUI
+ *   GET  /api/instances               实例列表
+ *   GET  /api/instances/:id           实例详情 + 节点时间线 + 定义
+ *   POST /api/instances/:id/approve   { decision: "allow" | "deny" }
+ *   POST /api/instances/:id/recover   崩溃恢复
+ *   POST /api/run                     { workflow: <TrainDefinition> } 导入并执行
+ */
+
+import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import {
+  initBarrel,
+  upsertDefinition,
+  listInstances,
+  getNodeExecutions,
+  getInstance,
+  getDefinition,
+} from "../barrel/repository.ts";
+import { createCliEngine } from "../cli/cli.ts";
+import { validateDefinition } from "../train/validate.ts";
+import type { TrainDefinition, WorkflowInstance } from "../train/types.ts";
+
+const UI_PATH = join(dirname(fileURLToPath(import.meta.url)), "ui.html");
+
+export interface ServeOptions {
+  port?: number;
+  host?: string;
+}
+
+export interface ServeHandle {
+  port: number;
+  close: () => Promise<void>;
+}
+
+function json(res: ServerResponse, status: number, body: unknown): void {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+  res.end(payload);
+}
+
+async function readBody(req: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks).toString("utf-8");
+}
+
+export function startServe(options: ServeOptions = {}): Promise<ServeHandle> {
+  const host = options.host ?? "127.0.0.1";
+  const uiHtml = readFileSync(UI_PATH, "utf-8");
+
+  const db = initBarrel();
+  const engine = createCliEngine(db);
+
+  const server: Server = createServer((req, res) => {
+    void handle(req, res);
+  });
+
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+    const path = url.pathname;
+    try {
+      // ── UI ────────────────────────────────────────
+      if (req.method === "GET" && path === "/") {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(uiHtml);
+        return;
+      }
+
+      // ── GET /api/instances ────────────────────────
+      if (req.method === "GET" && path === "/api/instances") {
+        json(res, 200, { instances: listInstances(db, 50) });
+        return;
+      }
+
+      // ── /api/instances/:id[...] ───────────────────
+      const m = path.match(/^\/api\/instances\/([^/]+)(\/(approve|recover))?$/);
+      if (m) {
+        const id = decodeURIComponent(m[1]);
+        const action = m[3];
+
+        if (req.method === "GET" && !action) {
+          const row = getInstance(db, id);
+          if (!row) { json(res, 404, { error: `instance not found: ${id}` }); return; }
+          const defRow = getDefinition(db, String(row.workflow_id));
+          const execs = getNodeExecutions(db, id);
+          const def = defRow ? (JSON.parse(defRow.definition) as TrainDefinition) : null;
+          const nodeName = (nodeId: unknown): string | null => {
+            if (!def || typeof nodeId !== "string") return null;
+            const node = def.nodes.find((n) => n.id === nodeId);
+            return node ? node.name : null;
+          };
+          json(res, 200, {
+            instance: row,
+            definition: def,
+            executions: execs.map((e) => ({ ...e, node_name: nodeName(e.node_id) })),
+          });
+          return;
+        }
+
+        if (req.method === "POST" && action === "approve") {
+          const body = JSON.parse((await readBody(req)) || "{}") as { decision?: string };
+          if (body.decision !== "allow" && body.decision !== "deny") {
+            json(res, 400, { error: "decision must be allow or deny" });
+            return;
+          }
+          const defRow = getDefinition(db, String(getInstance(db, id)?.workflow_id ?? ""));
+          if (!defRow) { json(res, 404, { error: `instance not found: ${id}` }); return; }
+          engine.registerDefinition(JSON.parse(defRow.definition) as TrainDefinition);
+          const instance: WorkflowInstance = await engine.resume(id, body.decision);
+          json(res, 200, { status: instance.status });
+          return;
+        }
+
+        if (req.method === "POST" && action === "recover") {
+          const defRow = getDefinition(db, String(getInstance(db, id)?.workflow_id ?? ""));
+          if (!defRow) { json(res, 404, { error: `instance not found: ${id}` }); return; }
+          engine.registerDefinition(JSON.parse(defRow.definition) as TrainDefinition);
+          const instance: WorkflowInstance = await engine.recover(id);
+          json(res, 200, { status: instance.status });
+          return;
+        }
+      }
+
+      // ── POST /api/run ─────────────────────────────
+      if (req.method === "POST" && path === "/api/run") {
+        const body = JSON.parse((await readBody(req)) || "{}") as { workflow?: unknown };
+        const raw = body.workflow;
+        if (!raw || typeof raw !== "object") {
+          json(res, 400, { error: "body must be { workflow: <definition object> }" });
+          return;
+        }
+        const check = validateDefinition(raw as TrainDefinition);
+        if (!check.ok) {
+          const detail = check.errors.map((e) => `${e.path}: ${e.message}`).join("; ");
+          json(res, 400, { error: `workflow definition invalid: ${detail}` });
+          return;
+        }
+        const def = raw as TrainDefinition;
+        engine.registerDefinition(def);
+        upsertDefinition(db, {
+          id: def.id,
+          name: def.name,
+          version: def.version,
+          definition: JSON.stringify(def),
+        });
+        const instanceId = engine.createInstance(def.id, {});
+        // 后台执行：立即返回 instanceId，前端轮询看状态
+        void engine.run(instanceId).catch((err: unknown) => {
+          console.error(`[serve] instance ${instanceId} crashed:`, err);
+        });
+        json(res, 200, { instanceId });
+        return;
+      }
+
+      json(res, 404, { error: `not found: ${req.method} ${path}` });
+    } catch (err) {
+      json(res, 500, { error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  return new Promise((resolve) => {
+    server.listen(options.port ?? 0, host, () => {
+      const addr = server.address();
+      const port = typeof addr === "object" && addr ? addr.port : (options.port ?? 0);
+      resolve({
+        port,
+        close: () =>
+          new Promise<void>((resolveClose) => {
+            db.close();
+            server.close(() => resolveClose());
+          }),
+      });
+    });
+  });
+}
+
+// 直接执行入口：node src/serve/server.ts [--port 7788]
+const isDirectRun =
+  process.argv[1] && /server\.(ts|js)$/.test(process.argv[1].replace(/\\/g, "/"));
+if (isDirectRun) {
+  const portArg = process.argv.indexOf("--port");
+  const port = portArg >= 0 ? Number(process.argv[portArg + 1] ?? 7788) : 7788;
+  const handle = await startServe({ port });
+  console.log(`moventum webui  →  http://127.0.0.1:${handle.port}  (ctrl+c to stop)`);
+}
