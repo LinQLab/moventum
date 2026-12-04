@@ -7,6 +7,7 @@
  *   moventum list [--limit N]            最近实例（状态一览）
  *   moventum show <instanceId>           实例详情 + 节点时间线
  *   moventum approve <instanceId> <allow|deny>   HITL 决议并恢复执行
+ *   moventum recover <instanceId>        崩溃/杀进程后的实例恢复
  *
  * 设计：零依赖（node:util parseArgs）；内置节点包默认注册（宿主嵌入时可不注册）。
  * 库复用：cmd* 函数全部导出，main() 只做 parse + dispatch。
@@ -162,6 +163,24 @@ export async function cmdApprove(
   return renderInstanceOutcome(instance);
 }
 
+// ── cmd: recover ─────────────────────────────────────────
+export async function cmdRecover(
+  db: ReturnType<typeof initBarrel>,
+  instanceId: string,
+): Promise<string> {
+  const row = getInstance(db, instanceId);
+  if (!row) throw new Error(`instance not found: ${instanceId}`);
+
+  const engine = createCliEngine(db);
+  // 跨进程恢复：定义从 Barrel 读回（引擎内存缓存为空）
+  const defRow = getDefinition(db, String(row.workflow_id));
+  if (!defRow) throw new Error(`definition not found: ${row.workflow_id}`);
+  engine.registerDefinition(JSON.parse(defRow.definition));
+
+  const instance = await engine.recover(instanceId);
+  return renderInstanceOutcome(instance);
+}
+
 // ── main: parse + dispatch ───────────────────────────────
 export async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
@@ -195,6 +214,12 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
 
+    if (command === "recover") {
+      if (!rest[0]) throw new Error("usage: moventum recover <instanceId>");
+      console.log(await cmdRecover(db, rest[0]));
+      return 0;
+    }
+
     if (command === "approve") {
       const [instanceId, decision] = rest;
       if (!instanceId || (decision !== "allow" && decision !== "deny")) {
@@ -210,7 +235,8 @@ usage:
   moventum run <workflow.json>               import definition and execute
   moventum list [--limit N]                  recent instances
   moventum show <instanceId>                 instance detail + node timeline
-  moventum approve <instanceId> <allow|deny> resolve HITL approval and resume`);
+  moventum approve <instanceId> <allow|deny> resolve HITL approval and resume
+  moventum recover <instanceId>              recover a crashed/killed instance`);
     return command ? 2 : 0;
   } catch (err) {
     console.error(`error: ${err instanceof Error ? err.message : String(err)}`);

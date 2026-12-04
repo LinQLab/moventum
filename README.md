@@ -34,6 +34,7 @@ node src/cli/cli.ts approve <instanceId> allow
 | `moventum list [--limit N]` | 最近实例一览 |
 | `moventum show <instanceId>` | 实例详情 + 节点执行时间线 |
 | `moventum approve <id> <allow\|deny>` | HITL 决议并恢复执行 |
+| `moventum recover <id>` | 崩溃/杀进程后的实例恢复（未决意图按幂等声明分流） |
 
 ## 内置节点（开箱即用）
 
