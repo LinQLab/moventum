@@ -35,7 +35,7 @@ AgentForge/moventum/
 | 整体产品 | **Moventum** | 使之动者（拉丁词根 + 动量） | `AgentForge/moventum/` | 品牌母体 |
 | 1 | **Train** | 齿轮列（齿轮序列） | `src/train/` | 工作流定义 DSL（TS 声明式） |
 | 2 | **Escapement** | 擒纵机构（节拍控制） | `src/escapement/` | 执行引擎状态机 |
-| 3 | **Tick** | 滴答（滴答声） | `src/tick/`（宿主侧适配器在 MistCode） | dewpoint SSE 事件绑定 |
+| 3 | **Tick** | 滴答（滴答声） |  `src/tick/`（官方适配器在 `adapters/`）| dewpoint SSE 事件绑定 |
 | 4 | **Barrel** | 发条盒（储能） | `src/barrel/` | SQLite 持久层 |
 | 5 | **Regulator** | 调速器（擒纵调速） | `src/regulator/` | nornpass 门禁集成 |
 | 6 | **Strike** | 报时（整点报时） | `src/strike/` | fleet-console 事件上报 |
@@ -49,7 +49,7 @@ AgentForge/moventum/
 
 | 不做 | 原因 |
 |------|------|
-| 拖拽画布 UI | n8n 地盘；与 MistCode 代码优先调性相悖 |
+| 拖拽画布 UI | n8n 地盘；与代码优先（code-first）调性相悖 |
 | 跨 SaaS 集成节点库 | 非垂直场景，维护成本极高 |
 | 云端调度 / 多租户 / 计费 | 本地优先 |
 | 通用 DAG 编排器（重做 Airflow） | 过重 |
@@ -63,12 +63,12 @@ AgentForge/moventum/
 | HITL 审批面 | `HitlCard` + `interactionStore`（`hitl`/`hitlDecision`） | `approval_required` 事件直接触发，等 decide 事件 |
 | SQLite 驱动模式 | MistCode `server/storage/sqlite.mjs`（node:sqlite + WAL） | 已移植为本仓库 `src/barrel/sqlite.ts`（MOVENTUM_DATA_DIR） |
 | nornpass 契约 | v1.0.0 `run(task, scenario) → RunResult`，场景域 `dogfood-mistcode` | 门禁调用面 |
-| 测试链路 | node:test（`node tests/xxx.mjs`） | 与 MistCode 主库风格一致，零依赖 |
+| 测试链路 | node:test（`node tests/xxx.mjs`） | 零依赖原生链路 |
 
 ## 三、架构与依赖图
 
 ```
-dewpoint.mjs SSE (26 Agent 事件)
+宿主事件流（经适配器翻译为 HostEvent）
     └─ Tick ──订阅─▶ 事件→节点记录映射（真实事件名）
                           │
 Train（DSL 定义）──编译──▶ 引擎 AST
@@ -80,7 +80,7 @@ Train（DSL 定义）──编译──▶ 引擎 AST
            Barrel      Regulator      Strike
          （SQLite）   （nornpass）   （fleet 上报）
               │           │
-              └───▶ Case（NSIS 打包 v0.25.0）
+              └───▶ Case（随宿主打包）
 ```
 
 依赖顺序（由下而上建）：Barrel（表结构）→ Train（DSL）→ Escapement（引擎）→ Tick（SSE 绑定）→ Regulator（门禁）→ Strike（上报）→ Case（打包）。**每一层可用假数据自测，不等上层。**
@@ -217,7 +217,7 @@ export type TickEvent =
 ### 4.4 Barrel — 完整 DDL（`src/moventum/barrel/schema.sql`）
 
 ```sql
--- 复用 B12 history.sqlite，同文件追加，不建库
+-- 独立数据文件 moventum.sqlite，schema 全部 IF NOT EXISTS
 CREATE TABLE IF NOT EXISTS workflow_definitions (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -306,10 +306,11 @@ export interface StrikeSink { emit(event: StrikeEvent): Promise<void>; }
 - 进程内 sink（写本地日志文件）作为 MVP，与 fleet-console HTTP sink 同接口，**平台侧接入零改引擎**；
 - 上报失败不阻塞引擎（独立队列，flush 周期 5s）。
 
-### 4.7 Case — 打包（`src/moventum/` 落入主库）
+### 4.7 Case — 打包（随宿主分发）
 
-- 随 MistCode 主库 NSIS 打包，**版本对齐 v0.25.0**（当前 v0.24.0，Moventum 为 v0.25.0 主特性）；
-- 出包验证：`release/MistCode-Setup-0.25.0.exe` 安装后 `src/moventum/` 可用。
+- Moventum 本体是零依赖库（`npm pack` 可独立分发）；打包进宿主产品是**宿主集成动作**，不是 Moventum 的发布义务；
+- 当宿主为 MistCode 时：登记打包清单 + 随 NSIS 出包，版本对齐由宿主侧决定；
+- 出包验证标准（任何宿主同构）：安装后引擎四模块（Train/Escapement/Barrel/Regulator）可加载，冒烟工作流可跑通。
 
 ## 五、任务分解（垂直切片，每任务单会话可完成）
 
@@ -356,8 +357,8 @@ export interface StrikeSink { emit(event: StrikeEvent): Promise<void>; }
   - 验证：vitest 用例矩阵
   - 文件：`map.ts` + `tests/moventum/tick.test.ts`（2 文件，M）
   - 依赖：T2 T3
-- [ ] **T8 · dewpoint 集成**：`tick/subscriber.ts` 订阅真实 SSE，维护 lastSeq，Last-Event-ID 补帧
-  - 验收：真实 MistCode 会话跑一次，事件流落 Barrel 为节点记录；断线重连无丢帧（人为掐断测试）
+- [ ] **T8 · dewpoint 集成**：`tick/subscriber.ts` 订阅真实宿主事件流，维护 lastSeq，Last-Event-ID 补帧
+  - 验收：真实宿主会话（经 dewpoint 适配器）跑一次，事件流落 Barrel 为节点记录；断线重连无丢帧（人为掐断测试）
   - 验证：真实会话端到端 + vitest 补帧用例
   - 文件：`subscriber.ts` + `tests/moventum/subscriber.test.ts`（2 文件，M）
   - 依赖：T7
@@ -369,7 +370,7 @@ export interface StrikeSink { emit(event: StrikeEvent): Promise<void>; }
   - 验证：vitest 用例（pass/block/fail-closed 三态）+ 一次真实 dogfood 场景
   - 文件：`gate.ts` + `tests/moventum/gate.test.ts`（2 文件，S）
   - 依赖：T4
-- [ ] **T10 · Strike + Case**：`strike/events.ts` 进程内 sink + flush；打包清单登记；提交 v0.25.0 版本号
+- [ ] **T10 · Strike + Case**：`strike/events.ts` 进程内 sink + flush；宿主集成适配（当宿主为 MistCode 时登记打包清单）
   - 验收：四类 StrikeEvent 产出可观测（日志文件）；出包含 Moventum 模块，验证 `npm run build` + installer 冒烟
   - 验证：vitest sink 用例 + build + installer 安装启动冒烟
   - 文件：`strike/events.ts` + `tests/moventum/strike.test.ts` + `package.json`（版本 bump）（3 文件，M）
@@ -380,13 +381,13 @@ export interface StrikeSink { emit(event: StrikeEvent): Promise<void>; }
 - **CP1（T1–T3 后）**：Barrel 建表 + Train 校验 + 状态机矩阵全绿
 - **CP2（T4–T6 后）**：引擎端到端（成功/重试/waiting 恢复）全绿，可手动 kill 验证断点
 - **CP3（T7–T8 后）**：真实 Agent 会话固化出可重放 trace，Tick 补帧无丢帧
-- **CP4（T9–T10 后 · 总验收）**：门禁拦截有效、Strike 产出、v0.25.0 出包冒烟通过
+- **CP4（T9–T10 后 · 总验收）**：门禁拦截有效、Strike 产出、宿主集成冒烟通过
 
 ## 六、风险与对策
 
 | 风险 | 影响 | 对策 |
 |------|------|------|
-| dewpoint 事件名漂移（state/types.ts 增删事件） | Tick 映射失效 | Tick 对未知事件走"记录但不断言"分支，映射表可扩展；契约单测锁核心 10 事件 |
+| 宿主事件词典漂移（适配器平台增删事件） | Tick 映射失效 | Tick 对未知事件走"记录但不断言"分支，映射表可扩展；契约单测锁核心 10 事件 |
 | waiting 态 Electron 重启 | 恢复语义复杂 | Barrel 持久化 + T5 断点恢复单测覆盖；unknown 态兜底按 running 处理 |
 | nornpass schema 变更 | 门禁契约破坏 | 只依赖 `run → RunResult`，不碰内部 schema（v1.0.0 冻结纪律） |
 | fleet-console 代码位置未知 | Strike 落地受阻 | StrikeSink 接口先行（T10），HTTP sink 平台侧后接，引擎零改动 |
@@ -401,10 +402,10 @@ export interface StrikeSink { emit(event: StrikeEvent): Promise<void>; }
 ## 八、MVP 完成定义
 
 - [ ] `src/moventum/` 七模块目录齐全，Train/Escapement/Tick/Barrel/Regulator/Strike 各有类型与单测
-- [ ] 真实 MistCode Agent 会话固化为可重放工作流（定义 + trace）
+- [ ] 真实宿主会话固化为可重放工作流（定义 + trace）
 - [ ] HITL 审批点正确暂停（waiting）/恢复（running），kill 进程可断点恢复
 - [ ] nornpass 门禁拦截越权写出，finding 可定位
 - [ ] Strike 四类事件产出可观测；fleet-console 接口（预定义）可对接
 - [ ] `vitest run src/moventum` / `tsc --noEmit` / `npm run build` 全绿，preflight 0 BLOCK
-- [ ] v0.25.0 NSIS 安装包冒烟通过
+- [ ] 宿主集成安装包冒烟通过（当宿主为 MistCode 时：NSIS 出包）
 - [ ] WORKFLOW-MVP.md 标记为归档，本计划书为唯一事实源

@@ -13,8 +13,8 @@
 import type { TrainDefinition, TrainNode, TrainId, WorkflowInstance, NodeExecutionResult, MoventumNodeType } from "../train/types.ts";
 import { transfer, canTransfer, isTerminal } from "./state.ts";
 import { insertInstance, getInstance, getDefinition, insertNodeExecution, updateInstanceStatus, getApproval, insertApproval } from "../barrel/repository.ts";
-// 
 import { run } from "../barrel/sqlite.ts";
+import { requiresGate, type GateProvider } from "../regulator/gate.ts";
 
 // ── 类型 ─────────────────────────────────────────────────
 export interface ExecutionContext {
@@ -94,9 +94,15 @@ export function topoSort(nodes: TrainNode[], entryId: TrainId): TrainNode[] {
 export class MoventumEngine {
   private db: ReturnType<typeof import("../barrel/repository.ts").initBarrel>;
   private defs: Map<string, TrainDefinition> = new Map();
+  /** 可选门禁（Regulator）：requiresGate 节点执行前拦截，fail-closed */
+  private gate: GateProvider | null;
 
-  constructor(db: ReturnType<typeof import("../barrel/repository.ts").initBarrel>) {
+  constructor(
+    db: ReturnType<typeof import("../barrel/repository.ts").initBarrel>,
+    options: { gate?: GateProvider } = {},
+  ) {
     this.db = db;
+    this.gate = options.gate ?? null;
   }
 
   /** 注册工作流定义（内存缓存，引擎执行时使用） */
@@ -219,6 +225,40 @@ export class MoventumEngine {
         });
 
         return instance;
+      }
+
+      // ── Regulator：requiresGate 节点执行前拦截（pre 阶段，fail-closed）──
+      if (this.gate && requiresGate(node.type)) {
+        const gateResult = await this.gate.check({
+          phase: "pre",
+          nodeId: node.id,
+          nodeType: node.type,
+          action: node.type.split(".").pop() ?? node.type,
+          payload: node.params,
+        });
+
+        if (!gateResult.passed) {
+          const findingText = gateResult.findings.map((f) => `${f.rule}: ${f.message}`).join("; ");
+          insertNodeExecution(this.db, {
+            id: `${instanceId}-${node.id}-${Date.now()}`,
+            instance_id: instanceId,
+            node_id: node.id,
+            node_type: node.type,
+            status: "error",
+            input: JSON.stringify(node.params),
+            output: JSON.stringify({ findings: gateResult.findings, provider: gateResult.provider }),
+          });
+          instance.status = transfer(instance.status, "error");
+          updateInstanceStatus(this.db, instanceId, "error");
+          instance.error = {
+            nodeId: node.id,
+            message: findingText || "gate blocked",
+            code: "GATE_BLOCKED",
+            timestamp: new Date().toISOString(),
+            retryable: false,
+          };
+          return instance;
+        }
       }
 
       // 普通节点：执行
