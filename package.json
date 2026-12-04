@@ -7,9 +7,13 @@
   "engines": {
     "node": ">=22.18"
   },
+  "files": [
+    "src",
+    "README.md"
+  ],
   "scripts": {
     "init:barrel": "node scripts/init-barrel.mjs",
-    "test": "node tests/barrel-test.mjs && node tests/train-test.mjs && node tests/state-test.mjs && node tests/engine-test.mjs && node tests/tick-test.mjs && node tests/regulator-test.mjs",
+    "test": "node tests/barrel-test.mjs && node tests/train-test.mjs && node tests/state-test.mjs && node tests/engine-test.mjs && node tests/tick-test.mjs && node tests/regulator-test.mjs && node tests/strike-test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

@@ -15,6 +15,7 @@ import { transfer, canTransfer, isTerminal } from "./state.ts";
 import { insertInstance, getInstance, getDefinition, insertNodeExecution, updateInstanceStatus, getApproval, insertApproval } from "../barrel/repository.ts";
 import { run } from "../barrel/sqlite.ts";
 import { requiresGate, type GateProvider } from "../regulator/gate.ts";
+import type { StrikeEvent, StrikeEmitter } from "../strike/events.ts";
 
 // ── 类型 ─────────────────────────────────────────────────
 export interface ExecutionContext {
@@ -96,13 +97,30 @@ export class MoventumEngine {
   private defs: Map<string, TrainDefinition> = new Map();
   /** 可选门禁（Regulator）：requiresGate 节点执行前拦截，fail-closed */
   private gate: GateProvider | null;
+  /** 可选报时（Strike）：实例级事件发射器，上报失败不阻塞引擎 */
+  private strike: StrikeEmitter | null;
 
   constructor(
     db: ReturnType<typeof import("../barrel/repository.ts").initBarrel>,
-    options: { gate?: GateProvider } = {},
+    options: { gate?: GateProvider; strike?: StrikeEmitter } = {},
   ) {
     this.db = db;
     this.gate = options.gate ?? null;
+    this.strike = options.strike ?? null;
+  }
+
+  /** 发射报时事件：吞掉一切异常（上报永不阻塞引擎）。 */
+  private report(event: StrikeEvent): void {
+    if (!this.strike) return;
+    try {
+      this.strike.emit(event);
+    } catch {
+      // 上报失败永不阻塞引擎（reporter 侧还有队列重试兜底）
+    }
+  }
+
+  private now(): string {
+    return new Date().toISOString();
   }
 
   /** 注册工作流定义（内存缓存，引擎执行时使用） */
@@ -167,6 +185,7 @@ export class MoventumEngine {
     if (instance.status === "new") {
       instance.status = transfer("new", "running");
       updateInstanceStatus(this.db, instanceId, "running");
+      this.report({ kind: "instance.started", instanceId, workflowId: instance.workflowId, ts: this.now() });
     }
 
     const ctx: ExecutionContext = {
@@ -207,6 +226,7 @@ export class MoventumEngine {
           // 已拒绝 → canceled
           instance.status = transfer(instance.status, "canceled");
           updateInstanceStatus(this.db, instanceId, "canceled");
+          this.report({ kind: "instance.terminal", instanceId, outcome: "canceled", ts: this.now() });
           return instance;
         }
 
@@ -216,13 +236,15 @@ export class MoventumEngine {
         updateInstanceStatus(this.db, instanceId, "waiting", node.id);
 
         // 写入审批请求
+        const reason = (node.params.reason as string) ?? "HITL 审批请求";
         insertApproval(this.db, {
           id: `${instanceId}-${node.id}-approval`,
           instance_id: instanceId,
           node_id: node.id,
           decision: "pending",
-          reason: (node.params.reason as string) ?? "HITL 审批请求",
+          reason,
         });
+        this.report({ kind: "instance.waiting", instanceId, nodeId: node.id, reason, ts: this.now() });
 
         return instance;
       }
@@ -250,6 +272,7 @@ export class MoventumEngine {
           });
           instance.status = transfer(instance.status, "error");
           updateInstanceStatus(this.db, instanceId, "error");
+          this.report({ kind: "instance.terminal", instanceId, outcome: "error", ts: this.now() });
           instance.error = {
             nodeId: node.id,
             message: findingText || "gate blocked",
@@ -311,6 +334,7 @@ export class MoventumEngine {
       if (result.status === "error") {
         instance.status = transfer(instance.status, "error");
         updateInstanceStatus(this.db, instanceId, "error");
+        this.report({ kind: "instance.terminal", instanceId, outcome: "error", ts: this.now() });
         instance.error = {
           nodeId: node.id,
           message: (result.output.error as string) ?? "node execution failed",
@@ -329,6 +353,7 @@ export class MoventumEngine {
     // 所有节点执行完毕 → success
     instance.status = transfer(instance.status, "success");
     updateInstanceStatus(this.db, instanceId, "success");
+    this.report({ kind: "instance.terminal", instanceId, outcome: "success", ts: this.now() });
 
     return instance;
   }
@@ -368,12 +393,15 @@ export class MoventumEngine {
       // 拒绝 → canceled
       instance.status = transfer("waiting", "canceled");
       updateInstanceStatus(this.db, instanceId, "canceled");
+      this.report({ kind: "instance.resolved", instanceId, nodeId: instance.currentNodeId ?? "unknown", decision: "deny", ts: this.now() });
+      this.report({ kind: "instance.terminal", instanceId, outcome: "canceled", ts: this.now() });
       return instance;
     }
 
     // 批准 → 恢复执行
     instance.status = transfer("waiting", "running");
     updateInstanceStatus(this.db, instanceId, "running");
+    this.report({ kind: "instance.resolved", instanceId, nodeId: instance.currentNodeId ?? "unknown", decision: "allow", ts: this.now() });
 
     // 从当前节点继续（跳过审批节点）
     const def = this.defs.get(instance.workflowId);
