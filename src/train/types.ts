@@ -17,7 +17,10 @@ export type MoventumNodeType =
   | "train.trigger.agentRun" // run_start
   | "train.action.toolStart" // tool_start（name/args/risk）
   | "train.action.toolResult" // tool_result（ok/output/callId）
-  | "train.action.writeFile" // diff 事件派生（需门禁）
+  | "train.action.readFile" // 通用：读文件（内置节点包）
+  | "train.action.writeFile" // 通用：写文件（内置节点包；默认门禁覆盖）
+  | "train.action.runShell" // 通用：跑 shell 命令（内置节点包）
+  | "train.action.log" // 通用：打日志（内置节点包）
   | "train.approval.hitl" // approval_required → waiting
   | "train.action.wait" // 控制：固定时长或外部唤醒
   | "train.control.branch" // 条件分支

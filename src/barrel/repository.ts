@@ -40,6 +40,30 @@ export function getDefinition(db: DB, id: string) {
   return get(db, "SELECT * FROM workflow_definitions WHERE id = ?", [id]);
 }
 
+/** 列出定义（CLI run 幂等导入用 upsert，不必先查）。 */
+export function listDefinitions(db: DB) {
+  return all(db, "SELECT * FROM workflow_definitions ORDER BY created_at DESC");
+}
+
+/** 幂等导入定义：同 id 覆盖（CLI run 场景）。 */
+export function upsertDefinition(
+  db: DB,
+  def: { id: string; name: string; description?: string; version?: string; definition: string },
+) {
+  run(
+    db,
+    `INSERT INTO workflow_definitions (id, name, description, version, definition)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       name = excluded.name,
+       description = excluded.description,
+       version = excluded.version,
+       definition = excluded.definition,
+       updated_at = datetime('now')`,
+    [def.id, def.name, def.description ?? null, def.version ?? "1.0.0", def.definition],
+  );
+}
+
 // ── 工作流实例 ───────────────────────────────────────────
 export function insertInstance(
   db: DB,
@@ -69,6 +93,15 @@ export function insertInstance(
 
 export function getInstance(db: DB, id: string) {
   return get(db, "SELECT * FROM workflow_instances WHERE id = ?", [id]);
+}
+
+/** 列出实例（CLI list：最新在前）。 */
+export function listInstances(db: DB, limit = 20) {
+  return all(
+    db,
+    "SELECT * FROM workflow_instances ORDER BY started_at DESC, id DESC LIMIT ?",
+    [limit],
+  );
 }
 
 export function updateInstanceStatus(
