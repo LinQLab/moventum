@@ -1,12 +1,22 @@
 # Moventum 详细计划书
 
-> **Moventum**：**通用的本地工作流引擎**——把任何一段可描述的工作（工具调用→人工审批→产物产出）固化成**可重放、可审计、可回滚**的本地工作流，并对外报时（事件上报）。**独立开源产品定位**（对齐 nornpass：开源、宿主无关），任何人可用自己的 agent / 脚本 / 工具接入。MistCode 是第一个宿主适配器的目标平台，不是产品归属。
+> **Moventum**：**本地可信自动化引擎**——把危险操作拦在人工审批后面，把每一步留在可回放的时间线上。目标用户 A 类（本地自动化个人开发者）为主；B 类（Agent 编排者）经适配层验证需求。**独立开源产品定位**（对齐 nornpass：开源、宿主无关），引擎能力保持通用，产品叙事垂直（不说"通用工作流引擎"）。MistCode 是第一个宿主适配器的目标平台，不是产品归属。
 >
 > 本计划取代并归档 `WORKFLOW-MVP.md`（其结论全部继承，契约层按真实事件名重写）。
 >
 > Source spec: `docs/archive/WORKFLOW-MVP.md`（首版）+ n8n/Temporal/Airflow 调研（品牌链见 §一）。
 
 > **仓库拓扑（2026-12-04 独立化）**：Moventum 是 **AgentForge 组合内的独立仓库**（`AgentForge/moventum/`，与 nornpass/fleet-console 平级），不与 MistCode 主库混布。引擎契约 agent 无关——任何宿主通过 handler 注册表接入：事件源适配器（`src/tick/adapters/`）、HITL 审批回调都在**宿主侧或适配器层**实现，引擎零改动。本仓库自带 SQLite 驱动（`src/barrel/sqlite.ts`，node:sqlite + `MOVENTUM_DATA_DIR`），零原生依赖。
+
+## 〇-A、架构纪律（2026-12-04 审查冻结，不可漂移）
+
+1. **状态迁移唯一入口是 Escapement 命令**。`run()/resume()/recover()` + `transfer()` 是仅有的状态变更通道。Tick 只做输入适配与记录（产出 TickEvent），宿主桥接层不得绕过引擎直改实例状态（不直接调 Barrel 的 updateInstanceStatus）——两套状态逻辑必然漂移。
+2. **外部集成全部降级为可插拔 provider，不是依赖**：
+   - dewpoint：事件源**参考词典**（map.ts 默认 mapper），任何平台可注入自定义 mapper 替换；
+   - nornpass：官方门禁 provider **之一**（providers/nornpass.ts，注入式），核心验收用 fake provider；
+   - fleet-console：未来 Strike sink 之一（httpSink 骨架），端点未定不影响任何功能。
+   - **核心验收标准 = fake provider + CLI 示例跑通**，缺任何外部件产品照常工作、测试照常全绿。
+3. **副作用幂等（write-ahead intent）**：`UNIQUE(instance_id, node_id, attempt)` 只防记录重复，不防副作用重复。执行前先写 `started` 意图记录（稳定 execId），完成后原地 UPDATE 终态；崩溃恢复时未决意图按 `idempotent` 声明分流——非幂等不自动重跑（INTENT_UNRESOLVED 交人工），幂等复用记录自动续跑。
 
 ## 〇、仓库结构
 
@@ -358,7 +368,7 @@ export interface StrikeSink { emit(event: StrikeEvent): Promise<void>; }
   - 文件：`map.ts` + `tests/moventum/tick.test.ts`（2 文件，M）
   - 依赖：T2 T3
 - [ ] **T8 · dewpoint 集成**：`tick/subscriber.ts` 订阅真实宿主事件流，维护 lastSeq，Last-Event-ID 补帧
-  - 验收：真实宿主会话（经 dewpoint 适配器）跑一次，事件流落 Barrel 为节点记录；断线重连无丢帧（人为掐断测试）
+  - 验收（核心）：fake 事件源 + TickSubscriber 端到端（补帧/静默/映射）全绿；验收（可选增强）：dewpoint 适配器实装后接真实宿主会话，事件流落 Barrel 为节点记录，断线重连无丢帧
   - 验证：真实会话端到端 + vitest 补帧用例
   - 文件：`subscriber.ts` + `tests/moventum/subscriber.test.ts`（2 文件，M）
   - 依赖：T7
@@ -402,7 +412,7 @@ export interface StrikeSink { emit(event: StrikeEvent): Promise<void>; }
 ## 八、MVP 完成定义
 
 - [ ] `src/moventum/` 七模块目录齐全，Train/Escapement/Tick/Barrel/Regulator/Strike 各有类型与单测
-- [ ] 真实宿主会话固化为可重放工作流（定义 + trace）
+- [ ] 真实宿主会话固化为可重放工作流（可选增强：经 dewpoint 适配器；核心验收用 fake 事件源 + CLI 完成）
 - [ ] HITL 审批点正确暂停（waiting）/恢复（running），kill 进程可断点恢复
 - [ ] nornpass 门禁拦截越权写出，finding 可定位
 - [ ] Strike 四类事件产出可观测；fleet-console 接口（预定义）可对接

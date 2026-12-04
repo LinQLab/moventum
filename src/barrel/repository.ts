@@ -160,6 +160,69 @@ export function getNodeExecutions(db: DB, instanceId: string) {
   ]);
 }
 
+// ── 执行意图（write-ahead）：防重复副作用的核心 ──────────
+// 节点执行前先写 status='started' 意图记录（execId 稳定，同 attempt 复用同一条），
+// 完成后原地 UPDATE 为终态。崩溃恢复时：started 无终态 = 副作用结果未知。
+
+/** 稳定执行 ID：同实例同节点同 attempt 永远同一条记录。 */
+export function nodeExecutionId(instanceId: string, nodeId: string, attempt: number): string {
+  return `${instanceId}:${nodeId}:a${attempt}`;
+}
+
+export function getNodeExecution(db: DB, id: string) {
+  return get(db, "SELECT * FROM node_executions WHERE id = ?", [id]);
+}
+
+/** 写执行前意图（status='started'）。同 id 已存在则报 UNIQUE——由引擎决定复用或报错。 */
+export function insertNodeIntent(
+  db: DB,
+  intent: {
+    id: string;
+    instance_id: string;
+    node_id: string;
+    node_type: string;
+    input?: string;
+    attempt?: number;
+  },
+) {
+  run(
+    db,
+    `INSERT INTO node_executions (id, instance_id, node_id, node_type, status, input, output, duration_ms, attempt)
+     VALUES (?, ?, ?, ?, 'started', ?, '{}', 0, ?)`,
+    [
+      intent.id,
+      intent.instance_id,
+      intent.node_id,
+      intent.node_type,
+      intent.input ?? "{}",
+      intent.attempt ?? 1,
+    ],
+  );
+}
+
+/** 意图落定：原地 UPDATE 为终态（success/error/skipped）。 */
+export function resolveNodeIntent(
+  db: DB,
+  id: string,
+  status: "success" | "error" | "skipped",
+  output: string,
+  durationMs: number,
+) {
+  run(db, "UPDATE node_executions SET status = ?, output = ?, duration_ms = ? WHERE id = ?", [
+    status,
+    output,
+    durationMs,
+    id,
+  ]);
+}
+
+/** 未决意图：started 无终态 = 崩溃残留，副作用结果未知。 */
+export function findUnresolvedIntents(db: DB, instanceId: string) {
+  return all(db, "SELECT * FROM node_executions WHERE instance_id = ? AND status = 'started'", [
+    instanceId,
+  ]);
+}
+
 // ── 审批记录 ─────────────────────────────────────────────
 export function insertApproval(
   db: DB,

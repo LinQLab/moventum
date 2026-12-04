@@ -12,7 +12,7 @@
 
 import type { TrainDefinition, TrainNode, TrainId, WorkflowInstance, NodeExecutionResult, MoventumNodeType } from "../train/types.ts";
 import { transfer, canTransfer, isTerminal } from "./state.ts";
-import { insertInstance, getInstance, getDefinition, insertNodeExecution, updateInstanceStatus, getApproval, insertApproval } from "../barrel/repository.ts";
+import { insertInstance, getInstance, getDefinition, insertNodeExecution, updateInstanceStatus, getApproval, insertApproval, nodeExecutionId, getNodeExecution, insertNodeIntent, resolveNodeIntent } from "../barrel/repository.ts";
 import { run } from "../barrel/sqlite.ts";
 import { requiresGate, type GateProvider } from "../regulator/gate.ts";
 import type { StrikeEvent, StrikeEmitter } from "../strike/events.ts";
@@ -249,6 +249,49 @@ export class MoventumEngine {
         return instance;
       }
 
+      // ── 幂等闸口（write-ahead intent）──────────────────────
+      // 每个副作用节点执行前先查执行记录：
+      //   终态已存在 → 断点恢复跳过；started 残留 → 崩溃于执行中途，
+      //   副作用结果未知：非幂等节点 fail-safe 置 error，幂等节点复用记录重跑。
+      const attempt = 1; // 重试策略实装后递增
+      const execId = nodeExecutionId(instanceId, node.id, attempt);
+      const existing = getNodeExecution(this.db, execId);
+
+      if (existing && existing.status !== "started") {
+        // 已有终态（断点恢复）→ 不重复执行
+        continue;
+      }
+
+      if (existing && existing.status === "started" && !node.idempotent) {
+        // 副作用可能已发生且不可安全重跑 → fail-safe 交人工
+        instance.status = transfer(instance.status, "error");
+        updateInstanceStatus(this.db, instanceId, "error");
+        this.report({ kind: "instance.terminal", instanceId, outcome: "error", ts: this.now() });
+        instance.error = {
+          nodeId: node.id,
+          message:
+            `节点 "${node.id}" 存在未决执行意图（崩溃于副作用执行中途，结果未知），` +
+            `且未声明 idempotent。人工确认后可：删除该执行记录重试，或在定义中声明 idempotent: true。`,
+          code: "INTENT_UNRESOLVED",
+          timestamp: this.now(),
+          retryable: false,
+        };
+        return instance;
+      }
+
+      if (!existing) {
+        // 首次执行：写执行前意图（崩溃恢复依据）
+        insertNodeIntent(this.db, {
+          id: execId,
+          instance_id: instanceId,
+          node_id: node.id,
+          node_type: node.type,
+          input: JSON.stringify(node.params),
+          attempt,
+        });
+      }
+      // existing.started + idempotent → 复用同一条记录，直接重跑
+
       // ── Regulator：requiresGate 节点执行前拦截（pre 阶段，fail-closed）──
       if (this.gate && requiresGate(node.type)) {
         const gateResult = await this.gate.check({
@@ -261,15 +304,14 @@ export class MoventumEngine {
 
         if (!gateResult.passed) {
           const findingText = gateResult.findings.map((f) => `${f.rule}: ${f.message}`).join("; ");
-          insertNodeExecution(this.db, {
-            id: `${instanceId}-${node.id}-${Date.now()}`,
-            instance_id: instanceId,
-            node_id: node.id,
-            node_type: node.type,
-            status: "error",
-            input: JSON.stringify(node.params),
-            output: JSON.stringify({ findings: gateResult.findings, provider: gateResult.provider }),
-          });
+          // gate 拦截 = 节点未执行、无副作用：意图记录直接落定为 error
+          resolveNodeIntent(
+            this.db,
+            execId,
+            "error",
+            JSON.stringify({ findings: gateResult.findings, provider: gateResult.provider }),
+            0,
+          );
           instance.status = transfer(instance.status, "error");
           updateInstanceStatus(this.db, instanceId, "error");
           this.report({ kind: "instance.terminal", instanceId, outcome: "error", ts: this.now() });
@@ -287,16 +329,8 @@ export class MoventumEngine {
       // 普通节点：执行
       const handler = handlers.get(node.type);
       if (!handler) {
-        // 无 handler，标记为 skipped
-        insertNodeExecution(this.db, {
-          id: `${instanceId}-${node.id}-${Date.now()}`,
-          instance_id: instanceId,
-          node_id: node.id,
-          node_type: node.type,
-          status: "skipped",
-          input: JSON.stringify(node.params),
-          output: JSON.stringify({ reason: "no handler registered" }),
-        });
+        // 无 handler，标记为 skipped（无副作用，意图直接落定）
+        resolveNodeIntent(this.db, execId, "skipped", JSON.stringify({ reason: "no handler registered" }), 0);
         continue;
       }
 
@@ -315,17 +349,14 @@ export class MoventumEngine {
         };
       }
 
-      // 写入执行记录
-      insertNodeExecution(this.db, {
-        id: `${instanceId}-${node.id}-${Date.now()}`,
-        instance_id: instanceId,
-        node_id: node.id,
-        node_type: node.type,
-        status: result.status,
-        input: JSON.stringify(node.params),
-        output: JSON.stringify(result.output),
-        duration_ms: result.durationMs,
-      });
+      // 意图落定：原地 UPDATE 为终态（同一条记录，幂等键不漂移）
+      resolveNodeIntent(
+        this.db,
+        execId,
+        result.status,
+        JSON.stringify(result.output),
+        result.durationMs,
+      );
 
       // 保存输出供后续节点使用
       ctx.previousOutputs.set(node.id, result.output);

@@ -15,7 +15,7 @@ export const TRANSITIONS: Readonly<Record<ExecutionStatus, readonly ExecutionSta
   success: [],
   error: [],
   canceled: [],
-  crashed: ["running", "canceled"],
+  crashed: ["running", "error", "canceled"], // 恢复发现不可自动解决的残留（非幂等副作用未决）→ error
   unknown: ["running", "canceled"],
 };
 

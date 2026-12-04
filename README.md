@@ -1,6 +1,6 @@
 # Moventum
 
-**使之动者**——可重放、可审计、可回滚的本地工作流引擎。AgentForge 组合成员（nornpass / moventum / fleet-console / quality-layer）。**独立开源产品**：任何人在自己的机器上，用一份 JSON 描述工作流，跑 shell、写文件、卡人工审批、断电恢复。
+**使之动者**——**本地可信自动化引擎**：把危险操作拦在人工审批后面，把每一步留在可回放的时间线上。AgentForge 组合成员（nornpass / moventum / fleet-console / quality-layer）。**独立开源产品**：任何人在自己的机器上，用一份 JSON 描述流程，跑 shell、写文件、卡人工审批、断电恢复——每一步可审计、副作用不重复。
 
 ## Quick Start（3 分钟，无需写代码）
 
@@ -77,7 +77,14 @@ registerHandler("my.action.custom", async (node, ctx) => ({ ... })); // 自定�
 
 ## 定位声明
 
-Moventum 是独立开源产品（AgentForge 组合成员），**不是任何宿主产品的附属模块**。数据本地优先（`~/.moventum/storage/moventum.sqlite`，测试用 `MOVENTUM_DATA_DIR` 隔离），离线可用，不碰云端多租户。
+Moventum 是独立开源产品（AgentForge 组合成员），**不是任何宿主产品的附属模块**。产品叙事垂直：**本地可信自动化**（危险操作审批 + 可回放审计）；引擎能力保持通用，但不说"通用工作流引擎"——那是 n8n/Windmill 的战场。
+
+**架构纪律（不可漂移）**：
+- **状态迁移唯一入口是 Escapement 命令**（run/resume/recover + transfer()）。Tick 只做输入适配与记录（产出 TickEvent），任何宿主桥接层不得绕过引擎直改实例状态——两套逻辑必然漂移。
+- **外部集成全部是可插拔 provider，不是依赖**：dewpoint（事件源参考词典）、nornpass（官方门禁 provider 之一）、fleet-console（未来 sink）——核心验收只用 fake provider + CLI 跑通，缺任何一个产品照常工作。
+- **副作用幂等**：节点执行前写意图记录（write-ahead intent），完成后原地落定终态；崩溃恢复时未决意图按 `idempotent` 声明分流——非幂等不自动重跑（INTENT_UNRESOLVED 交人工），幂等自动续跑。
+
+数据本地优先（`~/.moventum/storage/moventum.sqlite`，测试用 `MOVENTUM_DATA_DIR` 隔离），离线可用，不碰云端多租户。
 
 ## 命令
 

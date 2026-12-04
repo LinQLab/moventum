@@ -35,6 +35,12 @@ export interface TrainNode {
   next?: TrainId[];
   dependsOn?: TrainId[];
   retry?: RetryPolicy;
+  /**
+   * 幂等声明（崩溃恢复用）：true = 副作用可安全重跑（readFile/writeFile/log）；
+   * 缺省视为非幂等（runShell 等）——崩溃后若发现"意图已记录、结果未知"，
+   * 非幂等节点不会自动重跑，实例置 INTENT_UNRESOLVED 等人工确认。
+   */
+  idempotent?: boolean;
 }
 
 export interface RetryPolicy {
