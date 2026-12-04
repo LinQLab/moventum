@@ -1,12 +1,12 @@
 # Moventum 详细计划书
 
-> **Moventum**：把一次 MistCode Agent 会话（读文件→写文件→审批→diff），固化成**可重放、可审计、可回滚**的本地工作流，并喂给 fleet-console 做舰队级可观测。小而精：本地优先，桌面原生，不碰云端多租户。
+> **Moventum**：**通用的本地工作流引擎**——把任何一段可描述的工作（工具调用→人工审批→产物产出）固化成**可重放、可审计、可回滚**的本地工作流，并对外报时（事件上报）。**独立开源产品定位**（对齐 nornpass：开源、宿主无关），任何人可用自己的 agent / 脚本 / 工具接入。MistCode 是第一个宿主适配器的目标平台，不是产品归属。
 >
 > 本计划取代并归档 `WORKFLOW-MVP.md`（其结论全部继承，契约层按真实事件名重写）。
 >
 > Source spec: `docs/archive/WORKFLOW-MVP.md`（首版）+ n8n/Temporal/Airflow 调研（品牌链见 §一）。
 
-> **仓库拓扑（2026-12-04 独立化）**：Moventum 是 **AgentForge 组合内的独立仓库**（`AgentForge/moventum/`，与 nornpass/fleet-console 平级），不与 MistCode 主库混布。引擎契约 agent 无关——宿主产品（MistCode）通过 handler 注册表接入：dewpoint SSE 映射（Tick 适配器）、HITL 审批回调都在**宿主侧**实现，引擎零改动。本仓库自带 SQLite 驱动（`src/barrel/sqlite.ts`，node:sqlite + `MOVENTUM_DATA_DIR`），零原生依赖。
+> **仓库拓扑（2026-12-04 独立化）**：Moventum 是 **AgentForge 组合内的独立仓库**（`AgentForge/moventum/`，与 nornpass/fleet-console 平级），不与 MistCode 主库混布。引擎契约 agent 无关——任何宿主通过 handler 注册表接入：事件源适配器（`src/tick/adapters/`）、HITL 审批回调都在**宿主侧或适配器层**实现，引擎零改动。本仓库自带 SQLite 驱动（`src/barrel/sqlite.ts`，node:sqlite + `MOVENTUM_DATA_DIR`），零原生依赖。
 
 ## 〇、仓库结构
 
