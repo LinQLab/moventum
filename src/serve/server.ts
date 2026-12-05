@@ -9,6 +9,8 @@
  *   POST /api/instances/:id/approve   { decision: "allow" | "deny" }
  *   POST /api/instances/:id/recover   Crash recovery
  *   POST /api/instances/:id/cancel    Cooperative cancel (stops after the current node finishes)
+ *   GET  /api/definitions             Definition library (list, without the definition body)
+ *   GET  /api/definitions/:id         One definition with its parsed workflow JSON
  *   POST /api/run                     { workflow: <TrainDefinition> } import and execute
  */
 
@@ -19,6 +21,7 @@ import { dirname, join } from "node:path";
 import {
   initBarrel,
   upsertDefinition,
+  listDefinitions,
   listInstancesWithWorkflowName,
   listActiveInstancesWithWorkflowName,
   getNodeExecutions,
@@ -190,6 +193,33 @@ export function startServe(options: ServeOptions = {}): Promise<ServeHandle> {
           json(res, 200, { status: instance.status });
           return;
         }
+      }
+
+      // ── GET /api/definitions ──────────────────────
+      if (req.method === "GET" && path === "/api/definitions") {
+        const rows = listDefinitions(db).map((d) => ({
+          id: d.id,
+          name: d.name,
+          version: d.version,
+          created_at: d.created_at,
+        }));
+        json(res, 200, { definitions: rows });
+        return;
+      }
+
+      // ── GET /api/definitions/:id ──────────────────
+      const dm = path.match(/^\/api\/definitions\/([^/]+)$/);
+      if (req.method === "GET" && dm) {
+        const id = decodeURIComponent(dm[1]);
+        const row = getDefinition(db, id);
+        if (!row) { json(res, 404, { error: `definition not found: ${id}` }); return; }
+        json(res, 200, {
+          id: row.id,
+          name: row.name,
+          version: row.version,
+          workflow: JSON.parse(row.definition),
+        });
+        return;
       }
 
       // ── POST /api/run ─────────────────────────────

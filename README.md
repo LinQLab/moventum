@@ -32,7 +32,9 @@ node src/cli/cli.ts serve            # → http://127.0.0.1:7788
 ```
 
 - **Timeline/Grid**: status overview cards (one-click filtering) + instance table (plain-language status, relative time, true duration, workflow display name, click-to-copy id) + node execution timeline drawer (auto-refreshes with polling); waiting instances get inline **Allow / Deny** buttons above the fold (approval reason shown right in the row); running instances get one-click **Cancel** (cooperative);
-- **Code is the flow**: paste workflow JSON into `+ New Run` and execute directly (CodeMirror highlighting, two built-in examples, deep links `#example=approval` / `#example=hello` to prefill);
+- **The machine finds you**: new waiting instances trigger a browser notification + title badge `(N waiting)` + soft chime (toggle in the header, preference persisted; permission requested on first interaction);
+- **Code is the flow**: paste workflow JSON into `+ New Run` and execute directly (CodeMirror highlighting, two built-in examples, deep links `#example=approval` / `#example=hello` to prefill); recently run definitions load from a dropdown; instance drawer has **Run again** to re-execute the same definition;
+- **Every action responds**: start / approve / deny / cancel / recover / rerun give toast feedback; validation errors from `/api/run` land inline in the editor;
 - One-click **Recover** for crashed instances; active instances (waiting/running) are never pushed out of the list by old terminal ones; empty states / editor ship a built-in node-type cheat sheet (six built-in nodes); zero dependencies (node:http + vendored CodeMirror, see `src/serve/vendor/`), binds 127.0.0.1 only, works offline.
 
 ## CLI Commands

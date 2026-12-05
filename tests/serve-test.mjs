@@ -9,6 +9,7 @@
  *   3. POST /api/run    → log workflow → poll to success
  *   4. POST /api/run    → HITL workflow → waiting → POST approve allow → success
  *   5. POST /api/run    → invalid definition → 400 fail-closed
+ *   6. GET /api/definitions(/:id) → definition library + rerun round-trip
  */
 
 import { test, describe, before, after } from "node:test";
@@ -137,6 +138,38 @@ describe("moventum serve", () => {
     assert.equal(approveRes.status, 200);
     const approveBody = await approveRes.json();
     assert.equal(approveBody.status, "success");
+  });
+
+  test("GET /api/definitions lists imported definitions; :id returns the workflow JSON", async () => {
+    const res = await fetch(`${base()}/api/definitions`);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    const row = body.definitions.find((d) => d.id === "serve-hello");
+    assert.ok(row, "definition imported via /api/run must be listed");
+    assert.equal(row.name, "Serve Hello");
+    assert.ok(row.created_at);
+    assert.equal(row.workflow, undefined, "list must not carry the definition body");
+
+    const one = await fetch(`${base()}/api/definitions/serve-hello`);
+    assert.equal(one.status, 200);
+    const oneBody = await one.json();
+    assert.equal(oneBody.workflow.id, "serve-hello");
+    assert.ok(Array.isArray(oneBody.workflow.nodes));
+
+    const missing = await fetch(`${base()}/api/definitions/ghost`);
+    assert.equal(missing.status, 404);
+  });
+
+  test("rerun flow: definition detail can be posted back to /api/run", async () => {
+    const one = await (await fetch(`${base()}/api/definitions/serve-hello`)).json();
+    const res = await fetch(`${base()}/api/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ workflow: one.workflow }),
+    });
+    assert.equal(res.status, 200);
+    const { instanceId } = await res.json();
+    await waitUntil(async () => (await getInstanceStatus(instanceId)) === "success");
   });
 
   test("POST /api/run rejects invalid definitions (fail-closed)", async () => {

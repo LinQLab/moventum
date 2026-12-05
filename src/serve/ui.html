@@ -177,6 +177,22 @@
   }
   .drawer-actions { margin-top: 18px; display: flex; gap: 10px; }
 
+  /* ── toast stack: action feedback ──────────────── */
+  #toasts { position: fixed; right: 20px; bottom: 20px; display: flex; flex-direction: column; gap: 8px; z-index: 90; max-width: 440px; }
+  .toast {
+    background: var(--panel2); border: 1px solid var(--border); border-left: 3px solid var(--ok);
+    border-radius: 6px; padding: 10px 14px; font-size: 13px; color: var(--fg);
+    animation: toast-in .18s ease-out; word-break: break-word;
+  }
+  .toast.err { border-left-color: var(--err); }
+  .toast .x { float: right; margin-left: 12px; cursor: pointer; color: var(--fg-dim); }
+  .toast .x:hover { color: var(--err); }
+  .toast.fade { opacity: 0; transition: opacity .3s; }
+  @keyframes toast-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+  .hbtns { display: flex; gap: 10px; align-items: center; }
+  #btn-notify.on { color: var(--wait); border-color: var(--wait); }
+
   /* ── CodeMirror dark theme "moventum" ──────────── */
   .cm-s-moventum.CodeMirror {
     height: 400px; background: var(--panel); color: var(--fg);
@@ -223,10 +239,14 @@
     <span class="name">moventum</span>
     <span class="tag">local trusted automation — dangerous steps wait for your approval, every step is auditable</span>
   </div>
-  <button id="btn-new" class="primary">&#65291; New Run</button>
+  <div class="hbtns">
+    <button id="btn-notify" title="Alert me when a run needs my approval (notification + title badge + sound)" aria-pressed="false">Notify: off</button>
+    <button id="btn-new" class="primary">&#65291; New Run</button>
+  </div>
 </header>
 
 <div id="banner" class="hidden" role="status"></div>
+<div id="toasts" aria-live="polite"></div>
 
 <main>
   <!-- instance grid -->
@@ -270,10 +290,12 @@
     <textarea id="wf-json" style="display:none"></textarea>
     <div class="editor-actions">
       <button id="btn-run" class="primary">&#9654; Run</button>
+      <select id="def-recent" aria-label="Load a recent definition"><option value="">load recent definition&#8230;</option></select>
       <button id="btn-example-approval">Load example: approval</button>
       <button id="btn-example-log">Load example: hello</button>
       <button id="btn-cancel-edit" class="ghost">Back to list</button>
     </div>
+    <div id="run-error" class="errbox hidden" role="alert"></div>
 
     <div class="node-help">
       <h3>Available node types</h3>
@@ -335,6 +357,23 @@ function banner(msg, kind) {
   b.textContent = msg;
   b.className = kind || "error";
   if (kind === "ok") setTimeout(function () { b.className = "hidden"; }, 3000);
+}
+
+/* toast: stackable action feedback (bottom-right, auto-dismiss) */
+function toast(msg, isErr) {
+  var box = document.createElement("div");
+  box.className = "toast" + (isErr ? " err" : "");
+  var span = document.createElement("span");
+  span.textContent = msg;
+  var x = document.createElement("span");
+  x.className = "x"; x.textContent = "\u2715"; x.title = "Dismiss";
+  x.onclick = function () { box.remove(); };
+  box.appendChild(span); box.appendChild(x);
+  $("toasts").appendChild(box);
+  setTimeout(function () {
+    box.classList.add("fade");
+    setTimeout(function () { box.remove(); }, 350);
+  }, isErr ? 8000 : 4000);
 }
 
 /* SQLite datetime("now") → UTC ms ("2026-12-05 01:00:00" is not ISO-parseable everywhere) */
@@ -472,7 +511,85 @@ function drawInstances(list) {
 
 function copyId(id) {
   if (navigator.clipboard) navigator.clipboard.writeText(id);
-  banner("instance id copied", "ok");
+  toast("instance id copied");
+}
+
+/* ── ① machine finds the human: waiting alerts ────── */
+var notifyOn = false;
+var knownWaiting = {};        // waiting ids seen in the previous poll
+var waitingBaselineDone = false;
+var baseTitle = document.title;
+var audioCtx = null;
+
+try { notifyOn = localStorage.getItem("moventum-notify") === "on"; } catch (e) {}
+
+function updateNotifyBtn() {
+  var b = $("btn-notify");
+  b.textContent = "Notify: " + (notifyOn ? "on" : "off");
+  b.setAttribute("aria-pressed", String(notifyOn));
+  b.classList.toggle("on", notifyOn);
+}
+$("btn-notify").onclick = function () {
+  if (notifyOn) {
+    notifyOn = false;
+    try { localStorage.setItem("moventum-notify", "off"); } catch (e) {}
+    updateNotifyBtn();
+    return;
+  }
+  var grant = Promise.resolve("granted");
+  if (window.Notification && Notification.permission === "default") grant = Notification.requestPermission();
+  grant.then(function (p) {
+    notifyOn = true;
+    try { localStorage.setItem("moventum-notify", "on"); } catch (e) {}
+    updateNotifyBtn();
+    if (window.Notification && p !== "granted") {
+      toast("browser notifications are blocked — title badge and sound still work", true);
+    }
+  });
+};
+
+function beep() {
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === "suspended") audioCtx.resume();
+    var o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = "sine"; o.frequency.value = 880;
+    g.gain.setValueAtTime(0.06, audioCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.35);
+    o.connect(g); g.connect(audioCtx.destination);
+    o.start(); o.stop(audioCtx.currentTime + 0.35);
+  } catch (e) { /* audio unavailable — badge still works */ }
+}
+
+/* called each poll: title badge + notification + sound for newly waiting instances */
+function checkWaiting(list) {
+  var nowWaiting = {}, newOnes = [];
+  list.forEach(function (r) {
+    if (r.status !== "waiting") return;
+    nowWaiting[r.id] = true;
+    if (!knownWaiting[r.id]) newOnes.push(r);
+  });
+  var n = Object.keys(nowWaiting).length;
+  document.title = n > 0 ? "(" + n + ") needs approval \u2014 moventum" : baseTitle;
+  if (!waitingBaselineDone) {
+    knownWaiting = nowWaiting;      // first load: record baseline, do not alert for old waitings
+    waitingBaselineDone = true;
+    return;
+  }
+  if (notifyOn && newOnes.length) {
+    if (window.Notification && Notification.permission === "granted") {
+      newOnes.forEach(function (r) {
+        try {
+          new Notification("Workflow needs your approval", {
+            body: (r.workflow_name || r.workflow_id) + (r.approval_reason ? "\n" + r.approval_reason : ""),
+            tag: "moventum-" + r.id
+          });
+        } catch (e) { /* keep going */ }
+      });
+    }
+    beep();
+  }
+  knownWaiting = nowWaiting;
 }
 
 var currentDetailId = null;   // open drawer's instance id (auto-refresh while running)
@@ -481,6 +598,7 @@ function poll() {
   fetch("/api/instances").then(function (r) { return r.json(); }).then(function (d) {
     allInstances = d.instances || [];
     drawInstances(allInstances);
+    checkWaiting(allInstances);
   }).catch(function () { /* server restarting — keep last view */ });
   // open drawer follows a live instance: silent refresh each poll tick
   if (currentDetailId && $("drawer").classList.contains("open")) {
@@ -493,28 +611,46 @@ function approve(id, decision) {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ decision: decision })
   }).then(function (r) { return r.json(); }).then(function (d) {
-    if (d.error) { banner("approve failed: " + d.error); return; }
-    banner("instance " + decision + (d.status ? " \u2192 " + (HUMAN[d.status] || d.status) : ""), "ok");
+    if (d.error) { toast("approve failed: " + d.error, true); return; }
+    toast("instance " + decision + (d.status ? " \u2192 " + (HUMAN[d.status] || d.status) : ""));
     poll();
-  }).catch(function (e) { banner("approve failed: " + e); });
+  }).catch(function (e) { toast("approve failed: " + e, true); });
 }
 
 function recover(id) {
   fetch("/api/instances/" + id + "/recover", { method: "POST" })
     .then(function (r) { return r.json(); }).then(function (d) {
-      if (d.error) { banner("recover failed: " + d.error); return; }
-      banner("recovered \u2192 " + (HUMAN[d.status] || d.status || "?"), "ok");
+      if (d.error) { toast("recover failed: " + d.error, true); return; }
+      toast("recovered \u2192 " + (HUMAN[d.status] || d.status || "?"));
       poll();
-    }).catch(function (e) { banner("recover failed: " + e); });
+    }).catch(function (e) { toast("recover failed: " + e, true); });
 }
 
 function cancelInstance(id) {
   fetch("/api/instances/" + id + "/cancel", { method: "POST" })
     .then(function (r) { return r.json(); }).then(function (d) {
-      if (d.error) { banner("cancel failed: " + d.error); return; }
-      banner("canceled \u2192 " + (HUMAN[d.status] || d.status || "?"), "ok");
+      if (d.error) { toast("cancel failed: " + d.error, true); return; }
+      toast("canceled \u2192 " + (HUMAN[d.status] || d.status || "?"));
       poll();
-    }).catch(function (e) { banner("cancel failed: " + e); });
+    }).catch(function (e) { toast("cancel failed: " + e, true); });
+}
+
+/* ② rerun: restart the same definition as a fresh instance */
+function rerunDefinition(id) {
+  fetch("/api/instances/" + id).then(function (r) { return r.json(); }).then(function (d) {
+    if (d.error || !d.definition) { toast("cannot rerun: definition unavailable", true); return; }
+    return fetch("/api/run", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ workflow: d.definition })
+    }).then(function (r) { return r.json(); }).then(function (rd) {
+      if (rd.error) { toast("rerun rejected: " + rd.error, true); return; }
+      toast("restarted as " + rd.instanceId);
+      $("drawer").classList.remove("open");
+      currentDetailId = null;
+      showList();
+      poll();
+    });
+  }).catch(function (e) { toast("rerun failed: " + e, true); });
 }
 
 function showDetail(id, quiet) {
@@ -537,6 +673,9 @@ function showDetail(id, quiet) {
     }
     if (inst.status === "crashed" || inst.status === "error") {
       acts += '<button onclick="recover(\'' + esc(id) + '\')">Recover</button>';
+    }
+    if (d.definition) {
+      acts += '<button title="Start a fresh instance from this workflow definition" onclick="rerunDefinition(\'' + esc(id) + '\')">Run again</button>';
     }
     $("d-actions").innerHTML = acts;
 
@@ -580,26 +719,65 @@ function showDetail(id, quiet) {
 }
 
 function runWorkflow() {
+  var errEl = $("run-error");
+  errEl.classList.add("hidden");
   var text = editor.getValue().trim();
-  if (!text) { banner("workflow JSON is empty"); return; }
+  if (!text) { errEl.textContent = "workflow JSON is empty"; errEl.classList.remove("hidden"); return; }
   var wf;
-  try { wf = JSON.parse(text); } catch (e) { banner("invalid JSON: " + e.message); return; }
+  try { wf = JSON.parse(text); } catch (e) {
+    errEl.textContent = "invalid JSON: " + e.message;
+    errEl.classList.remove("hidden");
+    return;
+  }
   fetch("/api/run", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ workflow: wf })
   }).then(function (r) { return r.json(); }).then(function (d) {
-    if (d.error) { banner("run rejected: " + d.error); return; }
-    banner("instance started: " + d.instanceId, "ok");
+    if (d.error) {
+      errEl.textContent = "run rejected: " + d.error;
+      errEl.classList.remove("hidden");
+      return;
+    }
+    toast("instance started: " + d.instanceId);
+    loadRecentDefinitions();   // the new definition may enter the library
     showList();
     poll();
-  }).catch(function (e) { banner("run failed: " + e); });
+  }).catch(function (e) {
+    errEl.textContent = "run failed: " + e;
+    errEl.classList.remove("hidden");
+  });
 }
+
+/* ② definition library: recent definitions, one click to prefill the editor */
+function loadRecentDefinitions() {
+  fetch("/api/definitions").then(function (r) { return r.json(); }).then(function (d) {
+    var sel = $("def-recent"), cur = sel.value;
+    var defs = (d.definitions || []).slice(0, 20);
+    var opts = '<option value="">load recent definition\u2026</option>';
+    defs.forEach(function (def) {
+      opts += '<option value="' + esc(def.id) + '">' + esc(def.name || def.id) + " \u00B7 " + esc(def.id) + "</option>";
+    });
+    sel.innerHTML = opts;
+    sel.value = cur && defs.some(function (def) { return def.id === cur; }) ? cur : "";
+  }).catch(function () { /* definitions list is best-effort */ });
+}
+$("def-recent").onchange = function () {
+  var id = this.value;
+  if (!id) return;
+  fetch("/api/definitions/" + encodeURIComponent(id)).then(function (r) { return r.json(); }).then(function (d) {
+    if (d.error || !d.workflow) { toast("cannot load definition: " + (d.error || "missing workflow"), true); return; }
+    editor.setValue(JSON.stringify(d.workflow, null, 2));
+    toast("loaded definition: " + (d.name || d.id));
+  }).catch(function (e) { toast("load definition failed: " + e, true); });
+  this.value = "";
+};
 
 function showEditor() {
   $("view-list").classList.add("hidden");
   $("view-editor").classList.remove("hidden");
   $("btn-new").textContent = "\u2190 Back to instances";
   $("btn-new").classList.remove("primary");
+  loadRecentDefinitions();
   if (editor) editor.refresh();
 }
 function showList() {
@@ -656,6 +834,7 @@ editor = CodeMirror.fromTextArea($("wf-json"), {
 
 poll();
 pollTimer = setInterval(poll, 2000);
+updateNotifyBtn();
 
 // hash routing: #editor, #example=<name>, #instance=<id>
 function applyHash() {
