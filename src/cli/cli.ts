@@ -8,6 +8,7 @@
  *   moventum show <instanceId>           实例详情 + 节点时间线
  *   moventum approve <instanceId> <allow|deny>   HITL 决议并恢复执行
  *   moventum recover <instanceId>        崩溃/杀进程后的实例恢复
+ *   moventum cancel <instanceId>         协作式取消（当前节点跑完即停）
  *
  * 设计：零依赖（node:util parseArgs）；内置节点包默认注册（宿主嵌入时可不注册）。
  * 库复用：cmd* 函数全部导出，main() 只做 parse + dispatch。
@@ -181,6 +182,23 @@ export async function cmdRecover(
   return renderInstanceOutcome(instance);
 }
 
+// ── cmd: cancel ───────────────────────────────────────────
+/**
+ * 协作式取消实例：立即置 canceled。
+ * 正在执行的节点不会被中断，run 循环在下一个节点边界停止（无半截副作用）。
+ */
+export async function cmdCancel(
+  db: ReturnType<typeof initBarrel>,
+  instanceId: string,
+): Promise<string> {
+  const row = getInstance(db, instanceId);
+  if (!row) throw new Error(`instance not found: ${instanceId}`);
+
+  const engine = createCliEngine(db);
+  const instance = await engine.cancel(instanceId);
+  return renderInstanceOutcome(instance);
+}
+
 // ── main: parse + dispatch ───────────────────────────────
 export async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
@@ -220,6 +238,12 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
 
+    if (command === "cancel") {
+      if (!rest[0]) throw new Error("usage: moventum cancel <instanceId>");
+      console.log(await cmdCancel(db, rest[0]));
+      return 0;
+    }
+
     if (command === "approve") {
       const [instanceId, decision] = rest;
       if (!instanceId || (decision !== "allow" && decision !== "deny")) {
@@ -248,6 +272,7 @@ usage:
   moventum show <instanceId>                 instance detail + node timeline
   moventum approve <instanceId> <allow|deny> resolve HITL approval and resume
   moventum recover <instanceId>              recover a crashed/killed instance
+  moventum cancel <instanceId>               cancel cooperatively (stops at next node boundary)
   moventum serve [--port N]                  start local webui (default port 7788)`);
     return command ? 2 : 0;
   } catch (err) {

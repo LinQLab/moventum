@@ -444,6 +444,9 @@ function drawInstances(list) {
       actions += '<button class="primary" onclick="event.stopPropagation();approve(\'' + esc(r.id) + '\',\'allow\')">Allow</button>';
       actions += '<button class="deny" onclick="event.stopPropagation();approve(\'' + esc(r.id) + '\',\'deny\')">Deny</button>';
     }
+    if (r.status === "running" || r.status === "new") {
+      actions += '<button class="deny" title="Stops at the next node boundary — the running step finishes first" onclick="event.stopPropagation();cancelInstance(\'' + esc(r.id) + '\')">Cancel</button>';
+    }
     if (r.status === "crashed" || r.status === "error") {
       actions += '<button onclick="event.stopPropagation();recover(\'' + esc(r.id) + '\')">Recover</button>';
     }
@@ -472,11 +475,17 @@ function copyId(id) {
   banner("instance id copied", "ok");
 }
 
+var currentDetailId = null;   // open drawer's instance id (auto-refresh while running)
+
 function poll() {
   fetch("/api/instances").then(function (r) { return r.json(); }).then(function (d) {
     allInstances = d.instances || [];
     drawInstances(allInstances);
   }).catch(function () { /* server restarting — keep last view */ });
+  // open drawer follows a live instance: silent refresh each poll tick
+  if (currentDetailId && $("drawer").classList.contains("open")) {
+    showDetail(currentDetailId, true);
+  }
 }
 
 function approve(id, decision) {
@@ -499,9 +508,19 @@ function recover(id) {
     }).catch(function (e) { banner("recover failed: " + e); });
 }
 
-function showDetail(id) {
+function cancelInstance(id) {
+  fetch("/api/instances/" + id + "/cancel", { method: "POST" })
+    .then(function (r) { return r.json(); }).then(function (d) {
+      if (d.error) { banner("cancel failed: " + d.error); return; }
+      banner("canceled \u2192 " + (HUMAN[d.status] || d.status || "?"), "ok");
+      poll();
+    }).catch(function (e) { banner("cancel failed: " + e); });
+}
+
+function showDetail(id, quiet) {
   fetch("/api/instances/" + id).then(function (r) { return r.json(); }).then(function (d) {
-    if (d.error) { banner(d.error); return; }
+    if (d.error) { if (!quiet) banner(d.error); return; }
+    currentDetailId = id;
     var inst = d.instance;
     $("d-title").textContent = inst.id;
     $("d-sub").textContent = d.definition
@@ -512,6 +531,9 @@ function showDetail(id) {
     if (inst.status === "waiting") {
       acts += '<button class="primary" onclick="approve(\'' + esc(id) + '\',\'allow\')">Allow</button>';
       acts += '<button class="deny" onclick="approve(\'' + esc(id) + '\',\'deny\')">Deny</button>';
+    }
+    if (inst.status === "running" || inst.status === "new") {
+      acts += '<button class="deny" title="Stops at the next node boundary — the running step finishes first" onclick="cancelInstance(\'' + esc(id) + '\')">Cancel</button>';
     }
     if (inst.status === "crashed" || inst.status === "error") {
       acts += '<button onclick="recover(\'' + esc(id) + '\')">Recover</button>';
@@ -615,7 +637,10 @@ $("btn-cancel-edit").onclick = showList;
 $("btn-run").onclick = runWorkflow;
 $("btn-example-approval").onclick = function () { editor.setValue(JSON.stringify(EXAMPLE_APPROVAL, null, 2)); };
 $("btn-example-log").onclick = function () { editor.setValue(JSON.stringify(EXAMPLE_LOG, null, 2)); };
-$("btn-close").onclick = function () { $("drawer").classList.remove("open"); };
+$("btn-close").onclick = function () {
+  $("drawer").classList.remove("open");
+  currentDetailId = null;
+};
 $("wf-filter").onchange = function () { drawInstances(allInstances); };
 
 // CodeMirror editor (JSON mode + bracket matching, moventum dark theme)

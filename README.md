@@ -31,9 +31,9 @@ node src/cli/cli.ts approve <instanceId> allow
 node src/cli/cli.ts serve            # → http://127.0.0.1:7788
 ```
 
-- **时间线/网格**：状态总览卡（一键筛选）+ 实例表（人话状态、相对时间、真实耗时、workflow 显示名、点击复制 id）+ 节点执行时间线抽屉；waiting 实例第一屏内联 **Allow / Deny** 按钮（行内直接显示审批原因）；
+- **时间线/网格**：状态总览卡（一键筛选）+ 实例表（人话状态、相对时间、真实耗时、workflow 显示名、点击复制 id）+ 节点执行时间线抽屉（随轮询自动刷新）；waiting 实例第一屏内联 **Allow / Deny** 按钮（行内直接显示审批原因）；running 实例一键 **Cancel**（协作式）；
 - **代码即流程**：`＋ New Run` 粘贴工作流 JSON 直接执行（CodeMirror 高亮，内置两个示例，可深链 `#example=approval` / `#example=hello` 预填）；
-- 崩溃实例一键 **Recover**；空态/编辑器内置节点类型速查（六个内置节点）；零依赖（node:http + vendored CodeMirror，见 `src/serve/vendor/`），只绑 127.0.0.1，离线可用。
+- 崩溃实例一键 **Recover**；活跃实例（waiting/running）在列表中永不被旧终态挤出；空态/编辑器内置节点类型速查（六个内置节点）；零依赖（node:http + vendored CodeMirror，见 `src/serve/vendor/`），只绑 127.0.0.1，离线可用。
 
 ## CLI 命令
 
@@ -45,6 +45,7 @@ node src/cli/cli.ts serve            # → http://127.0.0.1:7788
 | `moventum show <instanceId>` | 实例详情 + 节点执行时间线 |
 | `moventum approve <id> <allow\|deny>` | HITL 决议并恢复执行 |
 | `moventum recover <id>` | 崩溃/杀进程后的实例恢复（未决意图按幂等声明分流） |
+| `moventum cancel <id>` | 协作式取消：立即置 canceled，正在跑的节点完成后停止（无半截副作用） |
 
 ## 内置节点（开箱即用）
 

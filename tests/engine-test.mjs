@@ -441,3 +441,59 @@ describe("T6: 幂等重放", () => {
     assert.equal(execs[1].attempt, 2);
   });
 });
+
+// ── 协作取消 ─────────────────────────────────────────────
+describe("协作取消（write-ahead + 节点边界检查）", () => {
+  test("cancel: running 实例置 canceled，后续节点不执行", async () => {
+    const { insertInstance, upsertDefinition } = await import("../src/barrel/repository.ts");
+    const def = {
+      id: "wf-cancel", name: "cancel demo", version: "1.0.0",
+      nodes: [
+        { id: "a", type: "train.action.slowStep", name: "A", params: {}, next: ["b"] },
+        { id: "b", type: "train.action.slowStep", name: "B", params: {}, next: ["c"] },
+        { id: "c", type: "train.action.slowStep", name: "C", params: {} },
+      ],
+      entryNodeId: "a",
+      settings: { allowAutoApprove: false, persistTrace: true, nornpassGate: false },
+    };
+    upsertDefinition(db, { id: def.id, name: def.name, version: def.version, definition: JSON.stringify(def) });
+    insertInstance(db, { id: "test-inst-cancel", workflow_id: "wf-cancel", status: "running" });
+
+    // 三个节点的慢速流：每个节点 handler 里给取消留窗口
+    const { registerHandler: reg } = await import("../src/escapement/engine.ts");
+    let ran = [];
+    reg("train.action.slowStep", async (node) => {
+      ran.push(node.id);
+      await new Promise((r) => setTimeout(r, 30));
+      return { nodeId: node.id, status: "success", output: {}, durationMs: 30, timestamp: new Date().toISOString() };
+    });
+
+    engine.registerDefinition(def);
+
+    const runPromise = engine.run("test-inst-cancel");
+    // 节点 a 执行中取消（协作式：a 完成后，边界检查停住 b/c）
+    await new Promise((r) => setTimeout(r, 10));
+    const canceled = await engine.cancel("test-inst-cancel");
+    assert.equal(canceled.status, "canceled");
+
+    const inst = await runPromise;
+    assert.equal(inst.status, "canceled");
+    assert.ok(ran.length < 3, `expected early stop, ran=${ran.join(",")}`);
+    assert.ok(ran.includes("a"), "node a should have completed");
+
+    const row = getInstance(db, "test-inst-cancel");
+    assert.equal(row.status, "canceled");
+    assert.ok(row.finished_at, "canceled is terminal — finished_at stamped");
+  });
+
+  test("cancel: 终态实例拒绝取消", async () => {
+    const { insertInstance, upsertDefinition } = await import("../src/barrel/repository.ts");
+    upsertDefinition(db, { id: "wf-cancel", name: "cancel demo", version: "1.0.0", definition: "{}" });
+    insertInstance(db, { id: "test-inst-done", workflow_id: "wf-cancel", status: "success" });
+    await assert.rejects(() => engine.cancel("test-inst-done"), /terminal/);
+  });
+
+  test("cancel: 不存在的实例报错", async () => {
+    await assert.rejects(() => engine.cancel("no-such-instance"), /not found/);
+  });
+});

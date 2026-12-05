@@ -148,6 +148,70 @@ describe("moventum serve", () => {
     assert.match(body.error, /invalid/);
   });
 
+  test("POST cancel: running instance → canceled, remaining nodes skipped", async () => {
+    const workflow = {
+      id: "serve-cancel",
+      name: "Serve Cancel",
+      version: "1.0.0",
+      nodes: [
+        { id: "a", type: "train.action.wait", name: "Slow A", params: { ms: 400 }, idempotent: true, next: ["b"] },
+        { id: "b", type: "train.action.log", name: "After cancel", params: { message: "should not run" } },
+      ],
+      entryNodeId: "a",
+      settings: { allowAutoApprove: false, persistTrace: true, nornpassGate: false },
+    };
+    const res = await fetch(`${base()}/api/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ workflow }),
+    });
+    const { instanceId } = await res.json();
+
+    await waitUntil(async () => (await getInstanceStatus(instanceId)) === "running");
+
+    const cancelRes = await fetch(`${base()}/api/instances/${instanceId}/cancel`, { method: "POST" });
+    assert.equal(cancelRes.status, 200);
+    const cancelBody = await cancelRes.json();
+    assert.equal(cancelBody.status, "canceled");
+
+    // run 循环在节点 a 完成后的边界停住，b 不执行
+    await waitUntil(async () => {
+      const detail = await (await fetch(`${base()}/api/instances/${instanceId}`)).json();
+      return detail.executions.some((e) => e.node_id === "a" && e.status === "success");
+    });
+    const detail = await (await fetch(`${base()}/api/instances/${instanceId}`)).json();
+    assert.equal(detail.instance.status, "canceled");
+    assert.ok(!detail.executions.some((e) => e.node_id === "b"), "node b must not execute after cancel");
+    assert.ok(detail.instance.finished_at, "canceled instance must have finished_at");
+  });
+
+  test("POST cancel: terminal instance → error", async () => {
+    // serve-hello 的实例已是 success
+    const list = (await (await fetch(`${base()}/api/instances`)).json()).instances;
+    const done = list.find((r) => r.status === "success");
+    if (!done) return; // 前置用例未跑时跳过（不硬依赖执行顺序）
+    const res = await fetch(`${base()}/api/instances/${done.id}/cancel`, { method: "POST" });
+    assert.equal(res.status, 500);
+    const body = await res.json();
+    assert.match(body.error, /terminal/);
+  });
+
+  test("GET /api/instances keeps active instances visible beyond the 50-terminal cap", async () => {
+    // 直接往 Barrel 灌 55 个 success 实例 + 1 个 waiting，waiting 必须仍出现在列表里
+    const { initBarrel, insertInstance, upsertDefinition, clearAll } = await import("../src/barrel/repository.ts");
+    // serve 用的是它自己 initBarrel 的连接；此处拿同一数据目录重新打开
+    const db2 = initBarrel();
+    upsertDefinition(db2, { id: "cap-test", name: "Cap Test", version: "1.0.0", definition: "{}" });
+    for (let i = 0; i < 55; i++) {
+      insertInstance(db2, { id: `cap-done-${i}`, workflow_id: "cap-test", status: "success" });
+    }
+    insertInstance(db2, { id: "cap-waiting", workflow_id: "cap-test", status: "waiting", current_node_id: "hold" });
+    db2.close();
+
+    const list = (await (await fetch(`${base()}/api/instances`)).json()).instances;
+    assert.ok(list.some((r) => r.id === "cap-waiting"), "waiting instance must not be pushed out by 55 terminal rows");
+  });
+
   test("GET /api/instances includes approval_reason for waiting instances", async () => {
     const res = await fetch(`${base()}/api/instances`);
     const body = await res.json();

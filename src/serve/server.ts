@@ -8,6 +8,7 @@
  *   GET  /api/instances/:id           实例详情 + 节点时间线 + 定义
  *   POST /api/instances/:id/approve   { decision: "allow" | "deny" }
  *   POST /api/instances/:id/recover   崩溃恢复
+ *   POST /api/instances/:id/cancel    协作式取消（当前节点跑完即停）
  *   POST /api/run                     { workflow: <TrainDefinition> } 导入并执行
  */
 
@@ -19,6 +20,7 @@ import {
   initBarrel,
   upsertDefinition,
   listInstancesWithWorkflowName,
+  listActiveInstancesWithWorkflowName,
   getNodeExecutions,
   getInstance,
   getDefinition,
@@ -115,17 +117,27 @@ export function startServe(options: ServeOptions = {}): Promise<ServeHandle> {
       }
 
       // ── GET /api/instances ────────────────────────
+      // 活跃实例（waiting/running 等）全量保留，不被旧终态挤出；终态取最近 50。
       if (req.method === "GET" && path === "/api/instances") {
-        const rows = listInstancesWithWorkflowName(db, 50).map((r) => {
-          const reason = approvalReason(r);
-          return reason ? { ...r, approval_reason: reason } : r;
-        });
+        const byId = new Map<string, Record<string, unknown>>();
+        for (const r of listActiveInstancesWithWorkflowName(db, 500)) {
+          byId.set(String(r.id), r as Record<string, unknown>);
+        }
+        for (const r of listInstancesWithWorkflowName(db, 50)) {
+          if (!byId.has(String(r.id))) byId.set(String(r.id), r as Record<string, unknown>);
+        }
+        const rows = [...byId.values()]
+          .sort((a, b) => String(b.started_at ?? "").localeCompare(String(a.started_at ?? "")))
+          .map((r) => {
+            const reason = approvalReason(r);
+            return reason ? { ...r, approval_reason: reason } : r;
+          });
         json(res, 200, { instances: rows });
         return;
       }
 
       // ── /api/instances/:id[...] ───────────────────
-      const m = path.match(/^\/api\/instances\/([^/]+)(\/(approve|recover))?$/);
+      const m = path.match(/^\/api\/instances\/([^/]+)(\/(approve|recover|cancel))?$/);
       if (m) {
         const id = decodeURIComponent(m[1]);
         const action = m[3];
@@ -168,6 +180,13 @@ export function startServe(options: ServeOptions = {}): Promise<ServeHandle> {
           if (!defRow) { json(res, 404, { error: `instance not found: ${id}` }); return; }
           engine.registerDefinition(JSON.parse(defRow.definition) as TrainDefinition);
           const instance: WorkflowInstance = await engine.recover(id);
+          json(res, 200, { status: instance.status });
+          return;
+        }
+
+        // 协作式取消：立即置 canceled，正在跑的节点完成后 run 循环停止
+        if (req.method === "POST" && action === "cancel") {
+          const instance: WorkflowInstance = await engine.cancel(id);
           json(res, 200, { status: instance.status });
           return;
         }

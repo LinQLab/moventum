@@ -116,6 +116,24 @@ export function listInstancesWithWorkflowName(db: DB, limit = 20) {
   );
 }
 
+/**
+ * 列出全部活跃实例（非终态）并附 workflow 展示名。
+ *
+ * WebUI 仪表盘用：活跃实例（waiting/running 等）不允许被旧终态实例挤出视野，
+ * 与 listInstancesWithWorkflowName（最近终态）在服务端合并去重。
+ */
+export function listActiveInstancesWithWorkflowName(db: DB, limit = 500) {
+  return all(
+    db,
+    `SELECT i.*, d.name AS workflow_name
+     FROM workflow_instances i
+     LEFT JOIN workflow_definitions d ON d.id = i.workflow_id
+     WHERE i.status IN ('new', 'running', 'waiting', 'unknown', 'crashed')
+     ORDER BY i.started_at DESC, i.id DESC LIMIT ?`,
+    [limit],
+  );
+}
+
 export function updateInstanceStatus(
   db: DB,
   id: string,
@@ -136,14 +154,18 @@ export function updateInstanceStatus(
     }
     return;
   }
+  // 非终态写入：不得复活已终态的实例（终态粘滞）。
+  // 例：协作取消把实例置 canceled 后，run 循环节点完成后的 running 回写必须被此守卫拦下，
+  // 否则取消会被覆盖、实例"复活"并跑到 success——违反状态机迁移表。
+  const GUARD = "status NOT IN ('success', 'error', 'canceled')";
   if (currentNodeId !== undefined) {
-    run(db, "UPDATE workflow_instances SET status = ?, current_node_id = ? WHERE id = ?", [
+    run(db, `UPDATE workflow_instances SET status = ?, current_node_id = ? WHERE id = ? AND ${GUARD}`, [
       status,
       currentNodeId,
       id,
     ]);
   } else {
-    run(db, "UPDATE workflow_instances SET status = ? WHERE id = ?", [status, id]);
+    run(db, `UPDATE workflow_instances SET status = ? WHERE id = ? AND ${GUARD}`, [status, id]);
   }
 }
 

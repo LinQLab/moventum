@@ -10,7 +10,7 @@
  *   - 每节点执行前后写 Barrel（崩溃恢复依据）
  */
 
-import type { TrainDefinition, TrainNode, TrainId, WorkflowInstance, NodeExecutionResult, MoventumNodeType } from "../train/types.ts";
+import type { TrainDefinition, TrainNode, TrainId, WorkflowInstance, NodeExecutionResult, MoventumNodeType, ExecutionStatus } from "../train/types.ts";
 import { transfer, canTransfer, isTerminal } from "./state.ts";
 import { insertInstance, getInstance, getDefinition, insertNodeExecution, updateInstanceStatus, getApproval, insertApproval, nodeExecutionId, getNodeExecution, insertNodeIntent, resolveNodeIntent } from "../barrel/repository.ts";
 import { run } from "../barrel/sqlite.ts";
@@ -203,6 +203,16 @@ export class MoventumEngine {
     }
 
     for (let i = startIndex; i < sorted.length; i++) {
+      // ── 协作取消检查点：每节点边界从 Barrel 重读实例状态 ──
+      // 跨进程取消（CLI/WebUI 置 canceled）同样生效；当前节点已完成、
+      // 意图已落定，无半截副作用。正在执行的节点不会被中断。
+      const live = getInstance(this.db, instanceId);
+      if (live && live.status === "canceled") {
+        instance.status = "canceled";
+        this.report({ kind: "instance.terminal", instanceId, outcome: "canceled", ts: this.now() });
+        return instance;
+      }
+
       const node = sorted[i];
 
       // 检查 dependsOn 依赖是否满足
@@ -386,6 +396,39 @@ export class MoventumEngine {
     updateInstanceStatus(this.db, instanceId, "success");
     this.report({ kind: "instance.terminal", instanceId, outcome: "success", ts: this.now() });
 
+    return instance;
+  }
+
+  /**
+   * 取消实例（协作式）。
+   *
+   * 立即把实例置为 canceled；正在执行的节点不会被中断（无半截副作用），
+   * run 循环在下一个节点边界检测到 canceled 后停止。
+   * new/running/waiting/unknown/crashed → canceled 均为合法迁移。
+   */
+  async cancel(instanceId: string): Promise<WorkflowInstance> {
+    const row = getInstance(this.db, instanceId);
+    if (!row) throw new Error(`instance not found: ${instanceId}`);
+
+    const status = row.status as ExecutionStatus;
+    if (isTerminal(status)) {
+      throw new Error(`instance is terminal (status: ${status}), cannot cancel`);
+    }
+
+    const instance: WorkflowInstance = {
+      id: row.id,
+      workflowId: row.workflow_id,
+      status: transfer(status, "canceled"),
+      currentNodeId: row.current_node_id ?? undefined,
+      startedAt: row.started_at,
+      finishedAt: row.finished_at ?? undefined,
+      inputs: JSON.parse(row.inputs || "{}"),
+      outputs: JSON.parse(row.outputs || "{}"),
+      traceId: row.trace_id ?? undefined,
+    };
+
+    updateInstanceStatus(this.db, instanceId, "canceled");
+    this.report({ kind: "instance.terminal", instanceId, outcome: "canceled", ts: this.now() });
     return instance;
   }
 
