@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>moventum — local trusted automation</title>
+<link rel="stylesheet" href="/vendor/codemirror.min.css">
 <style>
   :root {
     --bg: #0d1117; --panel: #161b22; --panel2: #1c2128; --border: #30363d;
@@ -108,6 +109,43 @@
     padding: 12px; font-size: 12px; overflow-x: auto; color: var(--fg);
   }
   .drawer-actions { margin-top: 18px; display: flex; gap: 10px; }
+
+  /* ── workflow filter bar ───────────────────────── */
+  .filter-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+  .filter-bar select {
+    font: 13px var(--mono); background: var(--panel); color: var(--fg);
+    border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; outline: none;
+  }
+  .filter-bar select:focus { border-color: var(--accent); }
+  .filter-bar .count { color: var(--fg-dim); font-size: 12px; }
+
+  /* ── waiting row approval reason ───────────────── */
+  .reason { color: var(--wait); font-size: 11px; margin-top: 3px; max-width: 420px; }
+  .reason::before { content: "⏸ "; }
+
+  /* ── CodeMirror dark theme "moventum" (matches page palette) ── */
+  .cm-s-moventum.CodeMirror {
+    height: 400px; background: var(--panel); color: var(--fg);
+    font: 13px/1.6 var(--mono); border: 1px solid var(--border); border-radius: 8px;
+  }
+  .cm-s-moventum.CodeMirror-focused { border-color: var(--accent); }
+  .cm-s-moventum .CodeMirror-gutters { background: var(--panel); border-right: 1px solid var(--border); }
+  .cm-s-moventum .CodeMirror-linenumber { color: #484f58; }
+  .cm-s-moventum .CodeMirror-cursor { border-left: 2px solid var(--accent); }
+  .cm-s-moventum .CodeMirror-selected { background: #264f78 !important; }
+  .cm-s-moventum .CodeMirror-placeholder { color: #484f58; }
+  .cm-s-moventum .cm-keyword { color: #d2a8ff; }
+  .cm-s-moventum .cm-atom { color: #d2a8ff; }
+  .cm-s-moventum .cm-number { color: #f2cc60; }
+  .cm-s-moventum .cm-def { color: #79c0ff; }
+  .cm-s-moventum .cm-variable { color: var(--fg); }
+  .cm-s-moventum .cm-punctuation { color: var(--fg-dim); }
+  .cm-s-moventum .cm-property { color: #79c0ff; }
+  .cm-s-moventum .cm-string { color: #7ee787; }
+  .cm-s-moventum .cm-string-2 { color: #a5d6ff; }
+  .cm-s-moventum .cm-operator { color: #ff7b72; }
+  .cm-s-moventum .cm-comment { color: #8b949e; }
+  .cm-s-moventum .cm-matchingbracket { color: #fff !important; background: #1f6feb55; outline: none; }
 </style>
 </head>
 <body>
@@ -126,6 +164,10 @@
 <main>
   <!-- instance grid -->
   <section id="view-list">
+    <div class="filter-bar">
+      <select id="wf-filter"><option value="">all workflows</option></select>
+      <span class="count" id="wf-count"></span>
+    </div>
     <table id="tbl" class="hidden">
       <thead><tr>
         <th style="width:130px">status</th><th>instance</th>
@@ -143,13 +185,7 @@
   <!-- code-as-flow editor -->
   <section id="view-editor" class="hidden">
     <div class="editor-head">New Run &mdash; paste workflow JSON (code is the flow)</div>
-    <textarea id="wf-json" spellcheck="false" placeholder='{
-  "id": "my-flow",
-  "name": "My Flow",
-  "version": "1.0.0",
-  "nodes": [ ... ],
-  "entryNodeId": "..."
-}'></textarea>
+    <textarea id="wf-json" style="display:none"></textarea>
     <div class="editor-actions">
       <button id="btn-run" class="primary">&#9654; Run</button>
       <button id="btn-example-approval">Load example: approval</button>
@@ -172,10 +208,15 @@
   </details>
 </aside>
 
+<script src="/vendor/codemirror.min.js"></script>
+<script src="/vendor/json-mode.min.js"></script>
+<script src="/vendor/matchbrackets.min.js"></script>
 <script>
 "use strict";
 var $ = function (id) { return document.getElementById(id); };
 var pollTimer = null;
+var allInstances = [];      // last fetched list (unfiltered)
+var editor = null;          // CodeMirror instance
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, function (c) {
@@ -195,9 +236,27 @@ function statusDot(st) {
 }
 
 function drawInstances(list) {
+  var filter = $("wf-filter").value;
+  var shown = filter ? list.filter(function (r) { return r.workflow_id === filter; }) : list;
+  $("wf-count").textContent = shown.length + " / " + list.length + " instances";
+
+  // rebuild filter options (preserve selection)
+  var seen = {};
+  var sel = $("wf-filter");
+  var current = sel.value;
+  var opts = '<option value="">all workflows</option>';
+  list.forEach(function (r) {
+    if (!seen[r.workflow_id]) {
+      seen[r.workflow_id] = true;
+      opts += '<option value="' + esc(r.workflow_id) + '">' + esc(r.workflow_id) + "</option>";
+    }
+  });
+  sel.innerHTML = opts;
+  sel.value = current && seen[current] ? current : "";
+
   var rows = $("rows");
   var tbl = $("tbl");
-  if (!list.length) {
+  if (!shown.length) {
     tbl.classList.add("hidden");
     $("empty").classList.remove("hidden");
     rows.innerHTML = "";
@@ -205,7 +264,7 @@ function drawInstances(list) {
   }
   tbl.classList.remove("hidden");
   $("empty").classList.add("hidden");
-  rows.innerHTML = list.map(function (r) {
+  rows.innerHTML = shown.map(function (r) {
     var actions = "";
     if (r.status === "waiting") {
       actions += '<button class="primary" onclick="approve(\'' + esc(r.id) + '\',\'allow\')">Allow</button>';
@@ -217,18 +276,21 @@ function drawInstances(list) {
     actions += '<button class="ghost" onclick="showDetail(\'' + esc(r.id) + '\')">Details</button>';
     var trCls = r.status === "waiting" ? " class=\"waiting\"" :
       (r.status === "crashed" || r.status === "error") ? " class=\"dead\"" : "";
+    var reason = (r.status === "waiting" && r.approval_reason)
+      ? '<div class="reason" title="' + esc(r.approval_reason) + '">' + esc(r.approval_reason) + "</div>" : "";
     return "<tr" + trCls + ">" +
       "<td>" + statusDot(r.status) + "</td>" +
       '<td class="id" title="' + esc(r.id) + '">' + esc(r.id) + "</td>" +
       "<td>" + esc(r.workflow_id) + "</td>" +
-      "<td>" + esc(r.current_node_id || "&mdash;") + "</td>" +
+      "<td>" + esc(r.current_node_id || "&mdash;") + reason + "</td>" +
       '<td class="actions">' + actions + "</td></tr>";
   }).join("");
 }
 
 function poll() {
   fetch("/api/instances").then(function (r) { return r.json(); }).then(function (d) {
-    drawInstances(d.instances || []);
+    allInstances = d.instances || [];
+    drawInstances(allInstances);
   }).catch(function () { /* server restarting — keep last view */ });
 }
 
@@ -282,8 +344,10 @@ function showDetail(id) {
   }).catch(function (e) { banner("load detail failed: " + e); });
 }
 
+function getEditorText() { return editor ? editor.getValue() : $("wf-json").value; }
+
 function runWorkflow() {
-  var text = $("wf-json").value.trim();
+  var text = getEditorText().trim();
   if (!text) { banner("workflow JSON is empty"); return; }
   var wf;
   try { wf = JSON.parse(text); } catch (e) { banner("invalid JSON: " + e.message); return; }
@@ -303,7 +367,7 @@ function showEditor() {
   $("view-editor").classList.remove("hidden");
   $("btn-new").textContent = "\u2190 Back to instances";
   $("btn-new").classList.remove("primary");
-  $("wf-json").focus();
+  if (editor) editor.refresh();
 }
 function showList() {
   $("view-editor").classList.add("hidden");
@@ -338,17 +402,36 @@ $("btn-new").onclick = function () {
 };
 $("btn-cancel-edit").onclick = showList;
 $("btn-run").onclick = runWorkflow;
-$("btn-example-approval").onclick = function () { $("wf-json").value = JSON.stringify(EXAMPLE_APPROVAL, null, 2); };
-$("btn-example-log").onclick = function () { $("wf-json").value = JSON.stringify(EXAMPLE_LOG, null, 2); };
+$("btn-example-approval").onclick = function () { editor.setValue(JSON.stringify(EXAMPLE_APPROVAL, null, 2)); };
+$("btn-example-log").onclick = function () { editor.setValue(JSON.stringify(EXAMPLE_LOG, null, 2)); };
 $("btn-close").onclick = function () { $("drawer").classList.remove("open"); };
+
+// CodeMirror editor (JSON mode + bracket matching, dark theme via CSS above)
+editor = CodeMirror.fromTextArea($("wf-json"), {
+  mode: { name: "javascript", json: true },
+  theme: "moventum",
+  matchBrackets: true,
+  lineNumbers: true,
+  indentUnit: 2,
+  tabSize: 2,
+  placeholder: "Paste a workflow definition JSON here, or load an example below…"
+});
 
 poll();
 pollTimer = setInterval(poll, 2000);
 
-// hash routing: #editor → editor view, #instance=<id> → detail drawer
+// hash routing: #editor → editor view, #editor&example=<name> → editor pre-filled,
+// #instance=<id> → detail drawer
 function applyHash() {
   var h = location.hash;
-  if (h === "#editor") showEditor();
+  var ex = h.match(/^#editor&example=(\w+)/) || h.match(/^#example=(\w+)/);
+  if (ex) {
+    showEditor();
+    var exMap = { approval: EXAMPLE_APPROVAL, hello: EXAMPLE_LOG };
+    if (exMap[ex[1]]) editor.setValue(JSON.stringify(exMap[ex[1]], null, 2));
+    return;
+  }
+  if (h === "#editor") { showEditor(); return; }
   var m = h.match(/^#instance=([^&]+)$/);
   if (m) showDetail(decodeURIComponent(m[1]));
 }

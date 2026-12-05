@@ -28,6 +28,13 @@ import { validateDefinition } from "../train/validate.ts";
 import type { TrainDefinition, WorkflowInstance } from "../train/types.ts";
 
 const UI_PATH = join(dirname(fileURLToPath(import.meta.url)), "ui.html");
+const VENDOR_DIR = join(dirname(fileURLToPath(import.meta.url)), "vendor");
+
+const VENDOR_TYPES: Record<string, string> = {
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".md": "text/plain; charset=utf-8",
+};
 
 export interface ServeOptions {
   port?: number;
@@ -58,6 +65,21 @@ export function startServe(options: ServeOptions = {}): Promise<ServeHandle> {
   const db = initBarrel();
   const engine = createCliEngine(db);
 
+  /** waiting 实例的审批原因（取当前节点 params.reason；无则 null） */
+  function approvalReason(row: Record<string, unknown>): string | null {
+    if (row.status !== "waiting" || !row.current_node_id) return null;
+    const defRow = getDefinition(db, String(row.workflow_id));
+    if (!defRow) return null;
+    try {
+      const def = JSON.parse(defRow.definition) as TrainDefinition;
+      const node = def.nodes?.find((n) => n.id === row.current_node_id);
+      const reason = node?.params?.reason;
+      return typeof reason === "string" ? reason : null;
+    } catch {
+      return null;
+    }
+  }
+
   const server: Server = createServer((req, res) => {
     void handle(req, res);
   });
@@ -73,9 +95,32 @@ export function startServe(options: ServeOptions = {}): Promise<ServeHandle> {
         return;
       }
 
+      // ── vendored frontend assets (no path traversal) ──
+      if (req.method === "GET" && path.startsWith("/vendor/")) {
+        const name = path.slice("/vendor/".length);
+        const safe = join(VENDOR_DIR, name);
+        if (!safe.startsWith(VENDOR_DIR) || name.includes("..") || name.includes("/") || name.includes("\\")) {
+          json(res, 404, { error: "not found" });
+          return;
+        }
+        const type = VENDOR_TYPES[name.slice(name.lastIndexOf("."))] ?? "application/octet-stream";
+        try {
+          const body = readFileSync(safe);
+          res.writeHead(200, { "Content-Type": type });
+          res.end(body);
+        } catch {
+          json(res, 404, { error: `vendor asset not found: ${name}` });
+        }
+        return;
+      }
+
       // ── GET /api/instances ────────────────────────
       if (req.method === "GET" && path === "/api/instances") {
-        json(res, 200, { instances: listInstances(db, 50) });
+        const rows = listInstances(db, 50).map((r) => {
+          const reason = approvalReason(r);
+          return reason ? { ...r, approval_reason: reason } : r;
+        });
+        json(res, 200, { instances: rows });
         return;
       }
 

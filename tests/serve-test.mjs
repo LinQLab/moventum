@@ -143,6 +143,53 @@ describe("moventum serve", () => {
     assert.match(body.error, /invalid/);
   });
 
+  test("GET /api/instances includes approval_reason for waiting instances", async () => {
+    const res = await fetch(`${base()}/api/instances`);
+    const body = await res.json();
+    const waiting = body.instances.filter((r) => r.status === "waiting");
+    // 第 4 个用例留下的 waiting 实例（在 approve 前，此处可能已被 approve）——
+    // 再造一个并断言 reason 存在
+    const wf = {
+      id: "serve-reason",
+      name: "Serve Reason",
+      version: "1.0.0",
+      nodes: [
+        { id: "hold", type: "train.approval.hitl", name: "Hold", params: { reason: "verify ui reason display" } },
+      ],
+      entryNodeId: "hold",
+      settings: { allowAutoApprove: false, persistTrace: true, nornpassGate: false },
+    };
+    const runRes = await fetch(`${base()}/api/run`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ workflow: wf }),
+    });
+    const { instanceId } = await runRes.json();
+    await waitUntil(async () => (await getInstanceStatus(instanceId)) === "waiting");
+
+    const listRes = await fetch(`${base()}/api/instances`);
+    const list = (await listRes.json()).instances;
+    const row = list.find((r) => r.id === instanceId);
+    assert.ok(row, "waiting instance should be listed");
+    assert.equal(row.approval_reason, "verify ui reason display");
+    // 非 waiting 行不带该字段
+    const done = list.find((r) => r.status === "success");
+    if (done) assert.equal(done.approval_reason, undefined);
+    assert.ok(waiting.length >= 0); // 前段查询保持无异常
+  });
+
+  test("GET /vendor/* serves vendored CodeMirror assets", async () => {
+    const js = await fetch(`${base()}/vendor/codemirror.min.js`);
+    assert.equal(js.status, 200);
+    assert.match(await js.text(), /CodeMirror/);
+    const css = await fetch(`${base()}/vendor/codemirror.min.css`);
+    assert.equal(css.status, 200);
+    const mode = await fetch(`${base()}/vendor/json-mode.min.js`);
+    assert.equal(mode.status, 200);
+    // 路径穿越防护
+    const evil = await fetch(`${base()}/vendor/..%2F..%2Fserver.ts`);
+    assert.equal(evil.status, 404);
+  });
+
   test("unknown route → 404 JSON", async () => {
     const res = await fetch(`${base()}/api/nope`);
     assert.equal(res.status, 404);
