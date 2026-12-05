@@ -104,12 +104,38 @@ export function listInstances(db: DB, limit = 20) {
   );
 }
 
+/** 列出实例并附 workflow 展示名（WebUI 网格用，只读 join 不经引擎）。 */
+export function listInstancesWithWorkflowName(db: DB, limit = 20) {
+  return all(
+    db,
+    `SELECT i.*, d.name AS workflow_name
+     FROM workflow_instances i
+     LEFT JOIN workflow_definitions d ON d.id = i.workflow_id
+     ORDER BY i.started_at DESC, i.id DESC LIMIT ?`,
+    [limit],
+  );
+}
+
 export function updateInstanceStatus(
   db: DB,
   id: string,
   status: string,
   currentNodeId?: string,
 ) {
+  // 终态落定：顺带盖 finished_at 时间戳（幂等，重写无害）
+  const TERMINAL = new Set(["success", "error", "crashed", "canceled"]);
+  if (TERMINAL.has(status)) {
+    if (currentNodeId !== undefined) {
+      run(db, "UPDATE workflow_instances SET status = ?, current_node_id = ?, finished_at = datetime('now') WHERE id = ?", [
+        status,
+        currentNodeId,
+        id,
+      ]);
+    } else {
+      run(db, "UPDATE workflow_instances SET status = ?, finished_at = datetime('now') WHERE id = ?", [status, id]);
+    }
+    return;
+  }
   if (currentNodeId !== undefined) {
     run(db, "UPDATE workflow_instances SET status = ?, current_node_id = ? WHERE id = ?", [
       status,

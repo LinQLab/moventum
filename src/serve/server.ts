@@ -18,7 +18,7 @@ import { dirname, join } from "node:path";
 import {
   initBarrel,
   upsertDefinition,
-  listInstances,
+  listInstancesWithWorkflowName,
   getNodeExecutions,
   getInstance,
   getDefinition,
@@ -116,7 +116,7 @@ export function startServe(options: ServeOptions = {}): Promise<ServeHandle> {
 
       // ── GET /api/instances ────────────────────────
       if (req.method === "GET" && path === "/api/instances") {
-        const rows = listInstances(db, 50).map((r) => {
+        const rows = listInstancesWithWorkflowName(db, 50).map((r) => {
           const reason = approvalReason(r);
           return reason ? { ...r, approval_reason: reason } : r;
         });

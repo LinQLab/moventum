@@ -11,21 +11,19 @@
     --fg: #e6edf3; --fg-dim: #8b949e; --accent: #58a6ff;
     --ok: #3fb950; --err: #f85149; --wait: #d29922; --run: #58a6ff; --dead: #8b949e;
     --mono: ui-monospace, "Cascadia Code", Consolas, "Courier New", monospace;
+    --radius: 8px;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scrollbar-color: #30363d var(--bg); }
   body { background: var(--bg); color: var(--fg); font: 14px/1.5 var(--mono); min-height: 100vh; }
-
-  header {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 14px 24px; border-bottom: 1px solid var(--border); background: var(--panel);
+  button { font: 13px var(--mono); }
+  button:focus-visible, select:focus-visible, summary:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 2px;
   }
-  .brand { display: flex; align-items: baseline; gap: 10px; }
-  .brand .logo { color: var(--accent); font-size: 18px; }
-  .brand .name { font-size: 17px; font-weight: 700; letter-spacing: 0.5px; }
-  .brand .tag { color: var(--fg-dim); font-size: 12px; }
   button {
-    font: 13px var(--mono); background: var(--panel2); color: var(--fg);
+    background: var(--panel2); color: var(--fg);
     border: 1px solid var(--border); border-radius: 6px; padding: 6px 14px; cursor: pointer;
+    transition: border-color .12s, color .12s, background .12s;
   }
   button:hover { border-color: var(--accent); color: var(--accent); }
   button.primary { background: #1f6feb; border-color: #1f6feb; color: #fff; }
@@ -34,59 +32,127 @@
   button.deny:hover { background: var(--err); color: #fff; }
   button.ghost { border-color: transparent; color: var(--fg-dim); }
   button.ghost:hover { color: var(--accent); border-color: var(--border); }
+  .hidden { display: none !important; }
+
+  /* ── header ────────────────────────────────────── */
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 14px 24px; border-bottom: 1px solid var(--border); background: var(--panel);
+  }
+  .brand { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .brand .logo { color: var(--accent); font-size: 18px; }
+  .brand .name { font-size: 17px; font-weight: 700; letter-spacing: 0.5px; }
+  .brand .tag { color: var(--fg-dim); font-size: 12px; }
 
   #banner { margin: 12px 24px 0; padding: 10px 14px; border-radius: 6px; font-size: 13px; }
   #banner.error { background: rgba(248,81,73,.12); border: 1px solid var(--err); color: var(--err); }
   #banner.ok { background: rgba(63,185,80,.12); border: 1px solid var(--ok); color: var(--ok); }
-  .hidden { display: none !important; }
 
-  main { padding: 20px 24px 60px; }
+  main { padding: 20px 24px 60px; max-width: 1280px; margin: 0 auto; }
+
+  /* ── stat cards: at-a-glance overview ──────────── */
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 20px; }
+  .stat {
+    text-align: left; background: var(--panel); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 14px 16px 12px; cursor: pointer; position: relative;
+    overflow: hidden;
+  }
+  .stat::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--bar, var(--border)); }
+  .stat:hover { border-color: var(--bar, var(--accent)); }
+  .stat[aria-pressed="true"] { border-color: var(--bar, var(--accent)); background: var(--panel2); }
+  .stat .num { font-size: 26px; font-weight: 700; line-height: 1.15; }
+  .stat .lbl { color: var(--fg-dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.8px; margin-top: 2px; }
+  .stat.waiting { --bar: var(--wait); } .stat.waiting .num { color: var(--wait); }
+  .stat.running { --bar: var(--run); } .stat.running .num { color: var(--run); }
+  .stat.failed  { --bar: var(--err); } .stat.failed  .num { color: var(--err); }
+  .stat.done    { --bar: var(--ok); }  .stat.done    .num { color: var(--ok); }
+
+  /* ── toolbar ───────────────────────────────────── */
+  .toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+  .toolbar select {
+    font: 13px var(--mono); background: var(--panel); color: var(--fg);
+    border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; outline: none;
+  }
+  .toolbar select:focus { border-color: var(--accent); }
+  .toolbar .count { color: var(--fg-dim); font-size: 12px; }
+  .toolbar .spacer { flex: 1; }
+  .toolbar .hint { color: var(--fg-dim); font-size: 11px; }
 
   /* ── instance grid ─────────────────────────────── */
-  table { width: 100%; border-collapse: collapse; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
   thead th {
     text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: 1px;
     color: var(--fg-dim); background: var(--panel); padding: 10px 14px; border-bottom: 1px solid var(--border);
+    white-space: nowrap;
   }
-  tbody td { padding: 10px 14px; border-bottom: 1px solid var(--border); font-size: 13px; vertical-align: middle; }
+  tbody td { padding: 11px 14px; border-bottom: 1px solid var(--border); font-size: 13px; vertical-align: middle; }
   tbody tr:last-child td { border-bottom: none; }
-  tbody tr:hover { background: var(--panel); }
+  tbody tr.data:hover { background: var(--panel); cursor: pointer; }
   tbody tr.waiting { background: rgba(210,153,34,.06); box-shadow: inset 3px 0 0 var(--wait); }
   tbody tr.dead { box-shadow: inset 3px 0 0 var(--err); }
-  .st { display: inline-flex; align-items: center; gap: 7px; }
-  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+  .st { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex: none; }
   .dot.success { background: var(--ok); } .dot.error, .dot.crashed { background: var(--err); }
   .dot.waiting { background: var(--wait); } .dot.running { background: var(--run); animation: pulse 1.2s infinite; }
-  .dot.canceled, .dot.new, .dot.unknown { background: var(--dead); }
+  .dot.new, .dot.canceled, .dot.unknown { background: var(--dead); }
   @keyframes pulse { 50% { opacity: .35; } }
-  td.id { color: var(--fg-dim); font-size: 12px; max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  td.id { color: var(--fg-dim); font-size: 12px; max-width: 150px; }
+  td.id .idbtn {
+    background: none; border: none; padding: 0; color: inherit; font: inherit; cursor: copy;
+    border-bottom: 1px dotted #484f58;
+  }
+  td.id .idbtn:hover { color: var(--accent); border-color: var(--accent); }
+  .wf-name { color: var(--fg); }
+  .wf-id { color: var(--fg-dim); font-size: 11px; }
+  .reason { color: var(--wait); font-size: 11px; margin-top: 3px; max-width: 420px; }
+  .reason::before { content: "⏸ "; }
+  td.time { color: var(--fg-dim); font-size: 12px; white-space: nowrap; }
   td.actions { white-space: nowrap; text-align: right; }
   td.actions button { padding: 3px 10px; font-size: 12px; margin-left: 6px; }
 
-  .empty { text-align: center; color: var(--fg-dim); padding: 70px 0; }
-  .empty .big { font-size: 30px; margin-bottom: 12px; color: var(--border); }
+  /* ── empty state ───────────────────────────────── */
+  .empty { text-align: center; color: var(--fg-dim); padding: 64px 0; }
+  .empty .big { font-size: 34px; color: var(--border); margin-bottom: 12px; }
+  .empty h2 { font-size: 16px; color: var(--fg); font-weight: 600; margin-bottom: 6px; }
+  .empty p { font-size: 13px; margin-bottom: 20px; }
+  .empty .cta { display: flex; gap: 10px; justify-content: center; }
 
   /* ── editor (code as flow) ─────────────────────── */
   #view-editor .editor-head { color: var(--fg-dim); margin-bottom: 10px; font-size: 13px; }
-  #wf-json {
-    width: 100%; min-height: 380px; background: var(--panel); color: var(--fg);
-    border: 1px solid var(--border); border-radius: 8px; padding: 14px;
-    font: 13px/1.6 var(--mono); resize: vertical; outline: none;
+  .editor-actions { margin-top: 12px; display: flex; gap: 10px; flex-wrap: wrap; }
+
+  .node-help { margin-top: 28px; }
+  .node-help h3 { font-size: 13px; color: var(--fg); margin-bottom: 4px; }
+  .node-help .sub { color: var(--fg-dim); font-size: 12px; margin-bottom: 12px; }
+  .node-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .node-card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 12px 14px;
   }
-  #wf-json:focus { border-color: var(--accent); }
-  .editor-actions { margin-top: 12px; display: flex; gap: 10px; }
+  .node-card .t { color: #79c0ff; font-size: 12px; word-break: break-all; }
+  .node-card .d { color: var(--fg-dim); font-size: 12px; margin-top: 4px; }
+  .node-card .p { color: #7ee787; font-size: 11px; margin-top: 6px; word-break: break-all; }
 
   /* ── detail drawer: execution timeline ─────────── */
   #drawer {
-    position: fixed; top: 0; right: -560px; width: 560px; height: 100vh;
+    position: fixed; top: 0; right: -600px; width: 600px; max-width: 96vw; height: 100vh;
     background: var(--panel); border-left: 1px solid var(--border);
     transition: right .18s ease; overflow-y: auto; padding: 22px 24px; z-index: 10;
   }
-  #drawer.open { right: 0; }
-  #drawer h3 { font-size: 15px; margin-bottom: 4px; }
-  #drawer .sub { color: var(--fg-dim); font-size: 12px; margin-bottom: 18px; word-break: break-all; }
+  #drawer.open { right: 0; box-shadow: -12px 0 32px rgba(0,0,0,.35); }
+  #drawer h3 { font-size: 15px; margin-bottom: 4px; word-break: break-all; }
+  #drawer .sub { color: var(--fg-dim); font-size: 12px; margin-bottom: 12px; word-break: break-all; }
   #drawer .close { position: absolute; top: 14px; right: 16px; }
-  .tl { border-left: 2px solid var(--border); margin-left: 8px; padding-left: 0; }
+  .meta-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 14px 0 18px; }
+  .meta-cell { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; }
+  .meta-cell .k { color: var(--fg-dim); font-size: 10px; text-transform: uppercase; letter-spacing: 0.8px; }
+  .meta-cell .v { font-size: 13px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .errbox {
+    background: rgba(248,81,73,.1); border: 1px solid var(--err); border-radius: 6px;
+    color: var(--err); font-size: 12px; padding: 10px 12px; margin-bottom: 16px; word-break: break-word;
+  }
+  .tl { border-left: 2px solid var(--border); margin-left: 8px; }
   .tl-item { position: relative; padding: 8px 0 8px 22px; }
   .tl-item::before {
     content: ""; position: absolute; left: -6px; top: 14px;
@@ -97,6 +163,7 @@
   .tl-item.waiting::before { background: var(--wait); }
   .tl-item.running::before { background: var(--run); }
   .tl-item .t-name { font-size: 13px; }
+  .tl-item .t-type { color: var(--fg-dim); font-size: 11px; }
   .tl-item .t-meta { font-size: 11px; color: var(--fg-dim); }
   .tl-item .t-status { font-size: 11px; padding: 1px 7px; border-radius: 10px; border: 1px solid var(--border); margin-left: 8px; }
   .tl-item.success .t-status { color: var(--ok); border-color: var(--ok); }
@@ -110,20 +177,7 @@
   }
   .drawer-actions { margin-top: 18px; display: flex; gap: 10px; }
 
-  /* ── workflow filter bar ───────────────────────── */
-  .filter-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
-  .filter-bar select {
-    font: 13px var(--mono); background: var(--panel); color: var(--fg);
-    border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; outline: none;
-  }
-  .filter-bar select:focus { border-color: var(--accent); }
-  .filter-bar .count { color: var(--fg-dim); font-size: 12px; }
-
-  /* ── waiting row approval reason ───────────────── */
-  .reason { color: var(--wait); font-size: 11px; margin-top: 3px; max-width: 420px; }
-  .reason::before { content: "⏸ "; }
-
-  /* ── CodeMirror dark theme "moventum" (matches page palette) ── */
+  /* ── CodeMirror dark theme "moventum" ──────────── */
   .cm-s-moventum.CodeMirror {
     height: 400px; background: var(--panel); color: var(--fg);
     font: 13px/1.6 var(--mono); border: 1px solid var(--border); border-radius: 8px;
@@ -146,6 +200,19 @@
   .cm-s-moventum .cm-operator { color: #ff7b72; }
   .cm-s-moventum .cm-comment { color: #8b949e; }
   .cm-s-moventum .cm-matchingbracket { color: #fff !important; background: #1f6feb55; outline: none; }
+
+  /* ── responsive ────────────────────────────────── */
+  @media (max-width: 900px) {
+    .stats { grid-template-columns: repeat(2, 1fr); }
+    .node-grid { grid-template-columns: repeat(2, 1fr); }
+  }
+  @media (max-width: 640px) {
+    header { padding: 12px 16px; }
+    main { padding: 16px 16px 60px; }
+    .meta-grid { grid-template-columns: 1fr 1fr; }
+    .node-grid { grid-template-columns: 1fr; }
+    .stat .num { font-size: 20px; }
+  }
 </style>
 </head>
 <body>
@@ -154,31 +221,46 @@
   <div class="brand">
     <span class="logo">&#9672;</span>
     <span class="name">moventum</span>
-    <span class="tag">local trusted automation</span>
+    <span class="tag">local trusted automation — dangerous steps wait for your approval, every step is auditable</span>
   </div>
   <button id="btn-new" class="primary">&#65291; New Run</button>
 </header>
 
-<div id="banner" class="hidden"></div>
+<div id="banner" class="hidden" role="status"></div>
 
 <main>
   <!-- instance grid -->
   <section id="view-list">
-    <div class="filter-bar">
-      <select id="wf-filter"><option value="">all workflows</option></select>
+    <!-- stat overview -->
+    <section class="stats" aria-label="Instance overview">
+      <button class="stat waiting"    id="stat-waiting"    aria-pressed="false"><div class="num" id="n-waiting">0</div><div class="lbl">Needs approval</div></button>
+      <button class="stat running"    id="stat-running"    aria-pressed="false"><div class="num" id="n-running">0</div><div class="lbl">Running</div></button>
+      <button class="stat failed"     id="stat-failed"     aria-pressed="false"><div class="num" id="n-failed">0</div><div class="lbl">Failed</div></button>
+      <button class="stat done"       id="stat-done"       aria-pressed="false"><div class="num" id="n-done">0</div><div class="lbl">Completed</div></button>
+    </section>
+    <div class="toolbar">
+      <select id="wf-filter" aria-label="Filter by workflow"><option value="">all workflows</option></select>
       <span class="count" id="wf-count"></span>
+      <span class="spacer"></span>
+      <span class="hint">click a card above to filter · click an id to copy</span>
     </div>
-    <table id="tbl" class="hidden">
-      <thead><tr>
-        <th style="width:130px">status</th><th>instance</th>
-        <th>workflow</th><th>current node</th><th style="width:270px">actions</th>
-      </tr></thead>
-      <tbody id="rows"></tbody>
-    </table>
+    <div class="table-wrap">
+      <table id="tbl" class="hidden">
+        <thead><tr>
+          <th style="width:150px">status</th><th>instance</th>
+          <th>workflow</th><th>current step</th><th style="width:150px">started</th><th style="width:230px">actions</th>
+        </tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
     <div id="empty" class="empty">
       <div class="big">&#9672;</div>
-      <div>No instances yet.</div>
-      <div style="margin-top:8px">Click <b>&#65291; New Run</b> to paste a workflow JSON and execute it.</div>
+      <h2>No instances yet</h2>
+      <p>Run your first workflow — pick a ready-made example or paste your own JSON.</p>
+      <div class="cta">
+        <button class="primary" onclick="location.hash='#example=hello'">&#9654; Run the hello example</button>
+        <button onclick="location.hash='#editor'">Open the editor</button>
+      </div>
     </div>
   </section>
 
@@ -192,19 +274,42 @@
       <button id="btn-example-log">Load example: hello</button>
       <button id="btn-cancel-edit" class="ghost">Back to list</button>
     </div>
+
+    <div class="node-help">
+      <h3>Available node types</h3>
+      <div class="sub">Six built-ins ship with the engine — combine them into any flow. Host apps can register more.</div>
+      <div class="node-grid">
+        <div class="node-card"><div class="t">train.action.runShell</div><div class="d">Run a shell command; non-zero exit fails the step.</div><div class="p">{ command, cwd?, timeoutMs? }</div></div>
+        <div class="node-card"><div class="t">train.action.readFile</div><div class="d">Read a file from disk.</div><div class="p">{ path }</div></div>
+        <div class="node-card"><div class="t">train.action.writeFile</div><div class="d">Write a file (overwrites by default).</div><div class="p">{ path, content }</div></div>
+        <div class="node-card"><div class="t">train.action.wait</div><div class="d">Pause up to 5 minutes.</div><div class="p">{ ms }</div></div>
+        <div class="node-card"><div class="t">train.action.log</div><div class="d">Print a message to the run log.</div><div class="p">{ message }</div></div>
+        <div class="node-card"><div class="t">train.approval.hitl</div><div class="d">Pause the run until a human approves or denies.</div><div class="p">{ reason }</div></div>
+      </div>
+    </div>
   </section>
 </main>
 
 <!-- detail drawer -->
-<aside id="drawer">
-  <button class="close ghost" id="btn-close">&#10005;</button>
+<aside id="drawer" role="dialog" aria-label="Instance detail">
+  <button class="close ghost" id="btn-close" aria-label="Close detail">&#10005;</button>
   <h3 id="d-title">&mdash;</h3>
   <div class="sub" id="d-sub"></div>
   <div class="drawer-actions" id="d-actions"></div>
+  <div class="meta-grid">
+    <div class="meta-cell"><div class="k">Started</div><div class="v" id="d-started">—</div></div>
+    <div class="meta-cell"><div class="k">Took</div><div class="v" id="d-took">—</div></div>
+    <div class="meta-cell"><div class="k">Steps</div><div class="v" id="d-steps">—</div></div>
+  </div>
+  <div id="d-error" class="errbox hidden"></div>
   <div class="tl" id="d-timeline"></div>
   <details id="d-def-wrap" class="hidden">
     <summary>workflow definition (read-only)</summary>
     <pre id="d-def"></pre>
+  </details>
+  <details id="d-out-wrap" class="hidden">
+    <summary>run outputs</summary>
+    <pre id="d-out"></pre>
   </details>
 </aside>
 
@@ -217,6 +322,7 @@ var $ = function (id) { return document.getElementById(id); };
 var pollTimer = null;
 var allInstances = [];      // last fetched list (unfiltered)
 var editor = null;          // CodeMirror instance
+var statusFilter = "";      // "" | waiting | running | failed | done
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, function (c) {
@@ -231,31 +337,99 @@ function banner(msg, kind) {
   if (kind === "ok") setTimeout(function () { b.className = "hidden"; }, 3000);
 }
 
-function statusDot(st) {
-  return '<span class="st"><span class="dot ' + esc(st) + '"></span>' + esc(st) + "</span>";
+/* SQLite datetime("now") → UTC ms ("2026-12-05 01:00:00" is not ISO-parseable everywhere) */
+function parseTs(s) {
+  if (!s) return null;
+  var iso = String(s).replace(" ", "T") + (String(s).length === 19 ? "Z" : "");
+  var ms = Date.parse(iso);
+  return isNaN(ms) ? null : ms;
+}
+function relTime(s) {
+  var ms = parseTs(s);
+  if (ms === null) return "—";
+  var diff = Math.max(0, Date.now() - ms);
+  if (diff < 60000) return "just now";
+  if (diff < 3600000) return Math.floor(diff / 60000) + "m ago";
+  if (diff < 86400000) return Math.floor(diff / 3600000) + "h ago";
+  return Math.floor(diff / 86400000) + "d ago";
+}
+function fmtDuration(fromS, toS) {
+  var a = parseTs(fromS), b = toS ? parseTs(toS) : Date.now();
+  if (a === null || b === null) return "—";
+  var sec = Math.max(0, (b - a) / 1000);
+  if (sec < 1) return "<1s";
+  if (sec < 60) return sec.toFixed(1).replace(/\.0$/, "") + "s";
+  return Math.floor(sec / 60) + "m " + Math.round(sec % 60) + "s";
 }
 
+/* human-friendly status vocabulary */
+var HUMAN = {
+  new: "Queued", running: "Running", waiting: "Needs approval",
+  success: "Completed", error: "Failed", crashed: "Crashed",
+  canceled: "Canceled", unknown: "Unknown"
+};
+function statusDot(st) {
+  return '<span class="st"><span class="dot ' + esc(st) + '"></span>' + esc(HUMAN[st] || st) + "</span>";
+}
+
+/* ── stat cards ───────────────────────────────────── */
+function bucketOf(st) {
+  if (st === "waiting") return "waiting";
+  if (st === "running" || st === "new") return "running";
+  if (st === "error" || st === "crashed") return "failed";
+  if (st === "success") return "done";
+  return null;
+}
+function drawStats() {
+  var n = { waiting: 0, running: 0, failed: 0, done: 0 };
+  allInstances.forEach(function (r) {
+    var b = bucketOf(r.status);
+    if (b) n[b]++;
+  });
+  $("n-waiting").textContent = n.waiting;
+  $("n-running").textContent = n.running;
+  $("n-failed").textContent = n.failed;
+  $("n-done").textContent = n.done;
+}
+function toggleStatusFilter(bucket) {
+  statusFilter = statusFilter === bucket ? "" : bucket;
+  ["waiting", "running", "failed", "done"].forEach(function (b) {
+    $("stat-" + b).setAttribute("aria-pressed", String(statusFilter === b));
+  });
+  drawInstances(allInstances);
+}
+["waiting", "running", "failed", "done"].forEach(function (b) {
+  $("stat-" + b).onclick = function () { toggleStatusFilter(b); };
+});
+
+/* ── instance grid ────────────────────────────────── */
 function drawInstances(list) {
-  var filter = $("wf-filter").value;
-  var shown = filter ? list.filter(function (r) { return r.workflow_id === filter; }) : list;
+  drawStats();
+  var wf = $("wf-filter").value;
+  var shown = list.filter(function (r) {
+    if (wf && r.workflow_id !== wf) return false;
+    if (statusFilter) {
+      var b = bucketOf(r.status);
+      if (b !== statusFilter) return false;
+    }
+    return true;
+  });
   $("wf-count").textContent = shown.length + " / " + list.length + " instances";
 
   // rebuild filter options (preserve selection)
-  var seen = {};
-  var sel = $("wf-filter");
-  var current = sel.value;
+  var seen = {}, sel = $("wf-filter"), current = sel.value;
   var opts = '<option value="">all workflows</option>';
   list.forEach(function (r) {
+    var label = r.workflow_name || r.workflow_id;
     if (!seen[r.workflow_id]) {
       seen[r.workflow_id] = true;
-      opts += '<option value="' + esc(r.workflow_id) + '">' + esc(r.workflow_id) + "</option>";
+      opts += '<option value="' + esc(r.workflow_id) + '">' + esc(label) + "</option>";
     }
   });
   sel.innerHTML = opts;
   sel.value = current && seen[current] ? current : "";
 
-  var rows = $("rows");
-  var tbl = $("tbl");
+  var rows = $("rows"), tbl = $("tbl");
   if (!shown.length) {
     tbl.classList.add("hidden");
     $("empty").classList.remove("hidden");
@@ -267,24 +441,35 @@ function drawInstances(list) {
   rows.innerHTML = shown.map(function (r) {
     var actions = "";
     if (r.status === "waiting") {
-      actions += '<button class="primary" onclick="approve(\'' + esc(r.id) + '\',\'allow\')">Allow</button>';
-      actions += '<button class="deny" onclick="approve(\'' + esc(r.id) + '\',\'deny\')">Deny</button>';
+      actions += '<button class="primary" onclick="event.stopPropagation();approve(\'' + esc(r.id) + '\',\'allow\')">Allow</button>';
+      actions += '<button class="deny" onclick="event.stopPropagation();approve(\'' + esc(r.id) + '\',\'deny\')">Deny</button>';
     }
     if (r.status === "crashed" || r.status === "error") {
-      actions += '<button onclick="recover(\'' + esc(r.id) + '\')">Recover</button>';
+      actions += '<button onclick="event.stopPropagation();recover(\'' + esc(r.id) + '\')">Recover</button>';
     }
-    actions += '<button class="ghost" onclick="showDetail(\'' + esc(r.id) + '\')">Details</button>';
-    var trCls = r.status === "waiting" ? " class=\"waiting\"" :
-      (r.status === "crashed" || r.status === "error") ? " class=\"dead\"" : "";
+    actions += '<button class="ghost" onclick="event.stopPropagation();showDetail(\'' + esc(r.id) + '\')">Details</button>';
+    var trCls = r.status === "waiting" ? ' class="waiting data"' :
+      (r.status === "crashed" || r.status === "error") ? ' class="dead data"' : ' class="data"';
     var reason = (r.status === "waiting" && r.approval_reason)
       ? '<div class="reason" title="' + esc(r.approval_reason) + '">' + esc(r.approval_reason) + "</div>" : "";
-    return "<tr" + trCls + ">" +
+    var took = r.finished_at ? fmtDuration(r.started_at, r.finished_at) : "";
+    var timeCell = esc(relTime(r.started_at)) + (took ? '<br><span style="font-size:11px">' + esc(took) + "</span>" : "");
+    var shortId = String(r.id).slice(0, 10) + "…";
+    var wfCell = (r.workflow_name ? '<div class="wf-name">' + esc(r.workflow_name) + "</div>" : "") +
+      '<div class="wf-id">' + esc(r.workflow_id) + "</div>";
+    return "<tr" + trCls + ' onclick="showDetail(\'' + esc(r.id) + '\')" title="Open detail">' +
       "<td>" + statusDot(r.status) + "</td>" +
-      '<td class="id" title="' + esc(r.id) + '">' + esc(r.id) + "</td>" +
-      "<td>" + esc(r.workflow_id) + "</td>" +
-      "<td>" + esc(r.current_node_id || "&mdash;") + reason + "</td>" +
+      '<td class="id"><button class="idbtn" title="Click to copy full id" onclick="event.stopPropagation();copyId(\'' + esc(r.id) + '\')">' + esc(shortId) + "</button></td>" +
+      "<td>" + wfCell + "</td>" +
+      "<td>" + (r.current_node_id ? esc(r.current_node_id) : "—") + reason + "</td>" +
+      '<td class="time">' + timeCell + "</td>" +
       '<td class="actions">' + actions + "</td></tr>";
   }).join("");
+}
+
+function copyId(id) {
+  if (navigator.clipboard) navigator.clipboard.writeText(id);
+  banner("instance id copied", "ok");
 }
 
 function poll() {
@@ -300,7 +485,7 @@ function approve(id, decision) {
     body: JSON.stringify({ decision: decision })
   }).then(function (r) { return r.json(); }).then(function (d) {
     if (d.error) { banner("approve failed: " + d.error); return; }
-    banner("instance " + decision + (d.status ? " \u2192 " + d.status : ""), "ok");
+    banner("instance " + decision + (d.status ? " \u2192 " + (HUMAN[d.status] || d.status) : ""), "ok");
     poll();
   }).catch(function (e) { banner("approve failed: " + e); });
 }
@@ -309,7 +494,7 @@ function recover(id) {
   fetch("/api/instances/" + id + "/recover", { method: "POST" })
     .then(function (r) { return r.json(); }).then(function (d) {
       if (d.error) { banner("recover failed: " + d.error); return; }
-      banner("recovered \u2192 " + (d.status || "?"), "ok");
+      banner("recovered \u2192 " + (HUMAN[d.status] || d.status || "?"), "ok");
       poll();
     }).catch(function (e) { banner("recover failed: " + e); });
 }
@@ -317,37 +502,63 @@ function recover(id) {
 function showDetail(id) {
   fetch("/api/instances/" + id).then(function (r) { return r.json(); }).then(function (d) {
     if (d.error) { banner(d.error); return; }
-    $("d-title").textContent = d.instance.id;
-    $("d-sub").textContent = "workflow: " + (d.definition ? (d.definition.name + " (" + d.definition.id + " v" + d.definition.version + ")") : d.instance.workflow_id);
+    var inst = d.instance;
+    $("d-title").textContent = inst.id;
+    $("d-sub").textContent = d.definition
+      ? d.definition.name + " (" + d.definition.id + " v" + d.definition.version + ")"
+      : inst.workflow_id;
+
     var acts = "";
-    if (d.instance.status === "waiting") {
+    if (inst.status === "waiting") {
       acts += '<button class="primary" onclick="approve(\'' + esc(id) + '\',\'allow\')">Allow</button>';
       acts += '<button class="deny" onclick="approve(\'' + esc(id) + '\',\'deny\')">Deny</button>';
     }
-    if (d.instance.status === "crashed" || d.instance.status === "error") {
+    if (inst.status === "crashed" || inst.status === "error") {
       acts += '<button onclick="recover(\'' + esc(id) + '\')">Recover</button>';
     }
     $("d-actions").innerHTML = acts;
-    $("d-timeline").innerHTML = (d.executions || []).map(function (e) {
+
+    $("d-started").textContent = inst.started_at ? String(inst.started_at).replace("T", " ") : "—";
+    $("d-took").textContent = inst.finished_at ? fmtDuration(inst.started_at, inst.finished_at) : "running…";
+    var execs = d.executions || [];
+    $("d-steps").textContent = execs.length
+      ? execs.filter(function (e) { return e.attempt === 1; }).length + " steps · " + execs.length + " runs"
+      : "—";
+
+    var err = inst.error;
+    var errEl = $("d-error");
+    if (err) {
+      var msg = typeof err === "string" ? err : (err.message || JSON.stringify(err));
+      errEl.textContent = "✗ " + ((err && err.code) ? err.code + ": " : "") + msg;
+      errEl.classList.remove("hidden");
+    } else errEl.classList.add("hidden");
+
+    $("d-timeline").innerHTML = execs.map(function (e) {
       return '<div class="tl-item ' + esc(e.status) + '">' +
         '<div class="t-name">' + esc(e.node_name || e.node_id) +
         '<span class="t-status">' + esc(e.status) + "</span></div>" +
+        '<div class="t-type">' + esc(e.node_type || "") + "</div>" +
         '<div class="t-meta">' + esc(e.node_id) + " &middot; " + esc(e.duration_ms) + "ms &middot; attempt " + esc(e.attempt) + "</div></div>";
     }).join("") || '<div class="t-meta" style="padding:8px 22px">no node executions recorded</div>';
+
     if (d.definition) {
       $("d-def-wrap").classList.remove("hidden");
       $("d-def").textContent = JSON.stringify(d.definition, null, 2);
-    } else {
-      $("d-def-wrap").classList.add("hidden");
-    }
+    } else $("d-def-wrap").classList.add("hidden");
+
+    var outs = inst.outputs;
+    var hasOuts = outs && Object.keys(outs).length > 0;
+    if (hasOuts) {
+      $("d-out-wrap").classList.remove("hidden");
+      $("d-out").textContent = JSON.stringify(outs, null, 2);
+    } else $("d-out-wrap").classList.add("hidden");
+
     $("drawer").classList.add("open");
   }).catch(function (e) { banner("load detail failed: " + e); });
 }
 
-function getEditorText() { return editor ? editor.getValue() : $("wf-json").value; }
-
 function runWorkflow() {
-  var text = getEditorText().trim();
+  var text = editor.getValue().trim();
   if (!text) { banner("workflow JSON is empty"); return; }
   var wf;
   try { wf = JSON.parse(text); } catch (e) { banner("invalid JSON: " + e.message); return; }
@@ -405,8 +616,9 @@ $("btn-run").onclick = runWorkflow;
 $("btn-example-approval").onclick = function () { editor.setValue(JSON.stringify(EXAMPLE_APPROVAL, null, 2)); };
 $("btn-example-log").onclick = function () { editor.setValue(JSON.stringify(EXAMPLE_LOG, null, 2)); };
 $("btn-close").onclick = function () { $("drawer").classList.remove("open"); };
+$("wf-filter").onchange = function () { drawInstances(allInstances); };
 
-// CodeMirror editor (JSON mode + bracket matching, dark theme via CSS above)
+// CodeMirror editor (JSON mode + bracket matching, moventum dark theme)
 editor = CodeMirror.fromTextArea($("wf-json"), {
   mode: { name: "javascript", json: true },
   theme: "moventum",
@@ -420,8 +632,7 @@ editor = CodeMirror.fromTextArea($("wf-json"), {
 poll();
 pollTimer = setInterval(poll, 2000);
 
-// hash routing: #editor → editor view, #editor&example=<name> → editor pre-filled,
-// #instance=<id> → detail drawer
+// hash routing: #editor, #example=<name>, #instance=<id>
 function applyHash() {
   var h = location.hash;
   var ex = h.match(/^#editor&example=(\w+)/) || h.match(/^#example=(\w+)/);

@@ -31,9 +31,9 @@ node src/cli/cli.ts approve <instanceId> allow
 node src/cli/cli.ts serve            # → http://127.0.0.1:7788
 ```
 
-- **时间线/网格**：实例一览 + 节点执行时间线，waiting 实例第一屏内联 **Allow / Deny** 按钮（行内直接显示审批原因），按 workflow 筛选；
+- **时间线/网格**：状态总览卡（一键筛选）+ 实例表（人话状态、相对时间、真实耗时、workflow 显示名、点击复制 id）+ 节点执行时间线抽屉；waiting 实例第一屏内联 **Allow / Deny** 按钮（行内直接显示审批原因）；
 - **代码即流程**：`＋ New Run` 粘贴工作流 JSON 直接执行（CodeMirror 高亮，内置两个示例，可深链 `#example=approval` / `#example=hello` 预填）；
-- 崩溃实例一键 **Recover**；零依赖（node:http + vendored CodeMirror，见 `src/serve/vendor/`），只绑 127.0.0.1，离线可用。
+- 崩溃实例一键 **Recover**；空态/编辑器内置节点类型速查（六个内置节点）；零依赖（node:http + vendored CodeMirror，见 `src/serve/vendor/`），只绑 127.0.0.1，离线可用。
 
 ## CLI 命令
 

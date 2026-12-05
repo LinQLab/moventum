@@ -94,6 +94,11 @@ describe("moventum serve", () => {
     assert.ok(instanceId);
 
     await waitUntil(async () => (await getInstanceStatus(instanceId)) === "success");
+
+    // 终态必须落 finished_at（UI 的 Took 依赖它）
+    const detailRes = await fetch(`${base()}/api/instances/${instanceId}`);
+    const detail = await detailRes.json();
+    assert.ok(detail.instance.finished_at, "terminal instance must have finished_at");
   });
 
   test("full approval loop: waiting → approve allow → success", async () => {
