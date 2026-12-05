@@ -16,6 +16,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 const dataDir = mkdtempSync(join(tmpdir(), "moventum-serve-data-"));
 process.env.MOVENTUM_DATA_DIR = dataDir;
@@ -257,6 +259,32 @@ describe("moventum serve", () => {
     // 路径穿越防护
     const evil = await fetch(`${base()}/vendor/..%2F..%2Fserver.ts`);
     assert.equal(evil.status, 404);
+  });
+
+  test("CLI serve branch: moventum serve boots the webui (cycle-break regression)", async () => {
+    const cliPath = fileURLToPath(new URL("../src/cli/cli.ts", import.meta.url));
+    const child = spawn(process.execPath, [cliPath, "serve", "--port", "0"], {
+      env: { ...process.env, MOVENTUM_DATA_DIR: dataDir },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    try {
+      // 等 CLI 打印实际端口（--port 0 → 随机端口，从 stdout 解析）
+      const port = await new Promise((resolve, reject) => {
+        let buf = "";
+        const timer = setTimeout(() => reject(new Error(`serve did not report a port; stdout=${buf}`)), 10_000);
+        child.stdout.on("data", (c) => {
+          buf += c;
+          const m = buf.match(/http:\/\/127\.0\.0\.1:(\d+)/);
+          if (m) { clearTimeout(timer); resolve(Number(m[1])); }
+        });
+        child.on("exit", (code) => { clearTimeout(timer); reject(new Error(`serve exited early: ${code}`)); });
+      });
+      // TLA 死锁回归：进程必须真正持有服务（可响应请求）
+      const res = await fetch(`http://127.0.0.1:${port}/`);
+      assert.equal(res.status, 200);
+    } finally {
+      child.kill();
+    }
   });
 
   test("unknown route → 404 JSON", async () => {

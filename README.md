@@ -46,6 +46,18 @@ node src/cli/cli.ts serve            # → http://127.0.0.1:7788
 | `moventum approve <id> <allow\|deny>` | HITL 决议并恢复执行 |
 | `moventum recover <id>` | 崩溃/杀进程后的实例恢复（未决意图按幂等声明分流） |
 | `moventum cancel <id>` | 协作式取消：立即置 canceled，正在跑的节点完成后停止（无半截副作用） |
+| `moventum serve [--port N]` | 启动本地 WebUI（默认 7788，只绑 127.0.0.1） |
+
+## 绿色便携版（Windows，解压即用）
+
+```bash
+node scripts/build-portable.mjs   # 产出 dist/moventum-portable-<version>.zip
+```
+
+- **内置 Node 运行时**（win-x64）：目标机器**无需预装任何环境**，解压即用
+- `START-HERE.cmd` 双击 → 起 WebUI 并自动打开浏览器，数据落包内 `data/`
+- `moventum.cmd` / `moventum.ps1` 是 CLI 启动器（同样用包内数据目录）
+- 删除文件夹即卸载：无注册表、无服务、不写包外任何路径
 
 ## 内置节点（开箱即用）
 

@@ -16,9 +16,8 @@
 
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
+import { createCliEngine } from "../runtime.ts";
 import { initBarrel, upsertDefinition, listInstances, getNodeExecutions, getInstance, getDefinition } from "../barrel/repository.ts";
-import { MoventumEngine } from "../escapement/engine.ts";
-import { registerBuiltinHandlers } from "../nodes/index.ts";
 import { validateDefinition } from "../train/validate.ts";
 import type { TrainDefinition, WorkflowInstance } from "../train/types.ts";
 
@@ -49,12 +48,6 @@ export function loadDefinitionFile(filePath: string): TrainDefinition {
     throw new Error(`workflow definition invalid:\n${detail}`);
   }
   return raw as TrainDefinition;
-}
-
-/** 构建带内置节点的引擎（CLI 场景统一入口）。 */
-export function createCliEngine(db: ReturnType<typeof initBarrel>): MoventumEngine {
-  registerBuiltinHandlers();
-  return new MoventumEngine(db);
 }
 
 // ── cmd: init ────────────────────────────────────────────

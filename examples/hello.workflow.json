@@ -1,0 +1,34 @@
+{
+  "id": "hello-moventum",
+  "name": "Hello Moventum",
+  "version": "1.0.0",
+  "nodes": [
+    {
+      "id": "greet",
+      "type": "train.action.log",
+      "name": "Say hello",
+      "params": { "message": "hello from moventum" },
+      "next": ["settle"]
+    },
+    {
+      "id": "settle",
+      "type": "train.action.wait",
+      "name": "Settle briefly",
+      "params": { "ms": 500 },
+      "idempotent": true,
+      "next": ["done"]
+    },
+    {
+      "id": "done",
+      "type": "train.action.log",
+      "name": "Say done",
+      "params": { "message": "workflow finished" }
+    }
+  ],
+  "entryNodeId": "greet",
+  "settings": {
+    "allowAutoApprove": false,
+    "persistTrace": true,
+    "nornpassGate": false
+  }
+}

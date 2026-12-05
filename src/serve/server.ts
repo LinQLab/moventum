@@ -25,7 +25,7 @@ import {
   getInstance,
   getDefinition,
 } from "../barrel/repository.ts";
-import { createCliEngine } from "../cli/cli.ts";
+import { createCliEngine } from "../runtime.ts";
 import { validateDefinition } from "../train/validate.ts";
 import type { TrainDefinition, WorkflowInstance } from "../train/types.ts";
 
