@@ -1,17 +1,17 @@
 #!/usr/bin/env node
 /**
- * Moventum CLI — 无代码跑通工作流与审批。
+ * Moventum CLI — run workflows and approvals end to end, no code.
  *
- *   moventum init                        建表（幂等）
- *   moventum run <workflow.json>         导入定义并执行；卡审批时打印下一步命令
- *   moventum list [--limit N]            最近实例（状态一览）
- *   moventum show <instanceId>           实例详情 + 节点时间线
- *   moventum approve <instanceId> <allow|deny>   HITL 决议并恢复执行
- *   moventum recover <instanceId>        崩溃/杀进程后的实例恢复
- *   moventum cancel <instanceId>         协作式取消（当前节点跑完即停）
+ *   moventum init                        Create tables (idempotent)
+ *   moventum run <workflow.json>         Import definition and execute; prints next command when blocked on approval
+ *   moventum list [--limit N]            Recent instances (status overview)
+ *   moventum show <instanceId>           Instance details + node timeline
+ *   moventum approve <instanceId> <allow|deny>   Resolve HITL and resume execution
+ *   moventum recover <instanceId>        Instance recovery after crash/kill
+ *   moventum cancel <instanceId>         Cooperative cancel (stops after the current node finishes)
  *
- * 设计：零依赖（node:util parseArgs）；内置节点包默认注册（宿主嵌入时可不注册）。
- * 库复用：cmd* 函数全部导出，main() 只做 parse + dispatch。
+ * Design: zero dependencies (node:util parseArgs); built-in node pack registered by default (hosts may skip registration when embedding).
+ * Library reuse: all cmd* functions are exported; main() only parses and dispatches.
  */
 
 import { readFileSync } from "node:fs";
@@ -21,7 +21,7 @@ import { initBarrel, upsertDefinition, listInstances, getNodeExecutions, getInst
 import { validateDefinition } from "../train/validate.ts";
 import type { TrainDefinition, WorkflowInstance } from "../train/types.ts";
 
-// ── 符号与格式化 ─────────────────────────────────────────
+// ── Symbols and formatting ───────────────────────────────
 const ICON: Record<string, string> = {
   new: "○",
   running: "◐",
@@ -39,7 +39,7 @@ function fmtInstance(row: Record<string, unknown>): string {
   return `${icon} ${row.id}  [${row.status}]  ${row.workflow_id}${row.current_node_id ? ` @ ${row.current_node_id}` : ""}`;
 }
 
-/** 从 JSON 文件加载并校验定义（fail-closed：校验失败抛可定位错误）。 */
+/** Load and validate a definition from a JSON file (fail-closed: validation failure throws a locatable error). */
 export function loadDefinitionFile(filePath: string): TrainDefinition {
   const raw = JSON.parse(readFileSync(filePath, "utf-8"));
   const result = validateDefinition(raw);
@@ -148,7 +148,7 @@ export async function cmdApprove(
   }
 
   const engine = createCliEngine(db);
-  // 跨进程恢复：定义从 Barrel 读回（引擎内存缓存为空）
+  // Cross-process recovery: definition read back from the Barrel (engine in-memory cache is empty)
   const defRow = getDefinition(db, String(row.workflow_id));
   if (!defRow) throw new Error(`definition not found: ${row.workflow_id}`);
   engine.registerDefinition(JSON.parse(defRow.definition));
@@ -166,7 +166,7 @@ export async function cmdRecover(
   if (!row) throw new Error(`instance not found: ${instanceId}`);
 
   const engine = createCliEngine(db);
-  // 跨进程恢复：定义从 Barrel 读回（引擎内存缓存为空）
+  // Cross-process recovery: definition read back from the Barrel (engine in-memory cache is empty)
   const defRow = getDefinition(db, String(row.workflow_id));
   if (!defRow) throw new Error(`definition not found: ${row.workflow_id}`);
   engine.registerDefinition(JSON.parse(defRow.definition));
@@ -177,8 +177,8 @@ export async function cmdRecover(
 
 // ── cmd: cancel ───────────────────────────────────────────
 /**
- * 协作式取消实例：立即置 canceled。
- * 正在执行的节点不会被中断，run 循环在下一个节点边界停止（无半截副作用）。
+ * Cooperatively cancel an instance: sets canceled immediately.
+ * The node currently executing is not interrupted; the run loop stops at the next node boundary (no half-applied side effects).
  */
 export async function cmdCancel(
   db: ReturnType<typeof initBarrel>,
@@ -254,7 +254,7 @@ export async function main(argv: string[]): Promise<number> {
       const { startServe } = await import("../serve/server.ts");
       const handle = await startServe({ port: Number(parsed.values.port ?? 7788) });
       console.log(`moventum webui  →  http://127.0.0.1:${handle.port}  (ctrl+c to stop)`);
-      return 0; // server.listen 持有活跃句柄，进程不会退出
+      return 0; // server.listen holds the active handle; the process will not exit
     }
 
     console.error(`moventum — local workflow engine
@@ -274,7 +274,7 @@ usage:
   }
 }
 
-// 直接执行入口（import 时不触发）
+// Direct execution entry (not triggered on import)
 const isDirectRun =
   process.argv[1] && /cli\.(ts|js)$/.test(process.argv[1].replace(/\\/g, "/"));
 if (isDirectRun) {

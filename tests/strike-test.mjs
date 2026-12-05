@@ -1,13 +1,13 @@
 /**
- * Moventum Strike — 事件契约 + reporter + sinks + 引擎集成测试（T10）。
+ * Moventum Strike — event contract + reporter + sinks + engine integration tests (T10).
  *
  * node tests/strike-test.mjs
  *
- * 覆盖：
- *   契约：isStrikeEvent 守卫、四类事件字段
- *   reporter：入队/flush/失败重入队/队列上限/stop 终 flush
- *   sinks：memorySink、fileSink(JSONL 可读回)、httpSink 骨架（异常被 reporter 吞）
- *   引擎：started+terminal 事件序列；HITL → waiting+resolved；error 场景
+ * Coverage:
+ *   contract: isStrikeEvent guard, four event kinds' fields
+ *   reporter: enqueue/flush/failure re-enqueue/queue cap/final flush on stop
+ *   sinks: memorySink, fileSink (JSONL readable back), httpSink skeleton (exceptions swallowed by the reporter)
+ *   engine: started+terminal event sequence; HITL → waiting+resolved; error scenarios
  */
 
 import { test, describe, before, after } from "node:test";
@@ -38,7 +38,7 @@ after(() => {
   try { rmSync(tmpDir, { recursive: true, force: true }); } catch {}
 });
 
-// ── 测试用 handler ───────────────────────────────────────
+// ── Test handlers ────────────────────────────────────────
 registerHandler("train.action.toolStart", async (node) => ({
   nodeId: node.id,
   status: "success",
@@ -68,9 +68,9 @@ function insertSimpleWorkflow(engineRef, id, nodes, entryId) {
   engineRef.registerDefinition(def);
 }
 
-// ── 契约 ─────────────────────────────────────────────────
-describe("T10: StrikeEvent 契约", () => {
-  test("四类事件判别", () => {
+// ── Contract ─────────────────────────────────────────────
+describe("T10: StrikeEvent contract", () => {
+  test("four event kinds discriminate", () => {
     assert.ok(isStrikeEvent({ kind: "instance.started", instanceId: "i", workflowId: "w", ts: "t" }));
     assert.ok(isStrikeEvent({ kind: "instance.waiting", instanceId: "i", nodeId: "n", reason: "r", ts: "t" }));
     assert.ok(isStrikeEvent({ kind: "instance.resolved", instanceId: "i", nodeId: "n", decision: "allow", ts: "t" }));
@@ -83,13 +83,13 @@ describe("T10: StrikeEvent 契约", () => {
 
 // ── reporter ─────────────────────────────────────────────
 describe("T10: StrikeReporter", () => {
-  test("emit 入队 → flush 推 sink", async () => {
+  test("emit enqueues → flush pushes to sink", async () => {
     const { events, sink } = memorySink();
     const reporter = new StrikeReporter(sink, { flushIntervalMs: 0 });
 
     reporter.emit({ kind: "instance.started", instanceId: "i1", workflowId: "w1", ts: "t" });
     assert.equal(reporter.stats().queued, 1);
-    assert.equal(events.length, 0); // 未 flush
+    assert.equal(events.length, 0); // not flushed yet
 
     await reporter.flush();
     assert.equal(events.length, 1);
@@ -97,7 +97,7 @@ describe("T10: StrikeReporter", () => {
     assert.equal(reporter.stats().flushed, 1);
   });
 
-  test("sink 失败 → 重入队 → 下次 flush 重试成功", async () => {
+  test("sink failure → re-enqueue → next flush retry succeeds", async () => {
     let failNext = true;
     const delivered = [];
     const flakySink = {
@@ -109,17 +109,17 @@ describe("T10: StrikeReporter", () => {
     const reporter = new StrikeReporter(flakySink, { flushIntervalMs: 0 });
 
     reporter.emit({ kind: "instance.started", instanceId: "i1", workflowId: "w", ts: "t" });
-    await reporter.flush(); // 失败
+    await reporter.flush(); // fails
     assert.equal(delivered.length, 0);
-    assert.equal(reporter.stats().queued, 1); // 重入队
+    assert.equal(reporter.stats().queued, 1); // re-enqueued
 
     failNext = false;
-    await reporter.flush(); // 重试成功
+    await reporter.flush(); // retry succeeds
     assert.equal(delivered.length, 1);
     assert.equal(reporter.stats().queued, 0);
   });
 
-  test("队列上限丢最旧", () => {
+  test("queue cap drops the oldest", () => {
     const { sink } = memorySink();
     const reporter = new StrikeReporter(sink, { maxQueue: 3, flushIntervalMs: 0 });
 
@@ -130,7 +130,7 @@ describe("T10: StrikeReporter", () => {
     assert.equal(reporter.stats().dropped, 2);
   });
 
-  test("stop 前做最后一次 flush", async () => {
+  test("stop performs one final flush", async () => {
     const { events, sink } = memorySink();
     const reporter = new StrikeReporter(sink, { flushIntervalMs: 0 });
 
@@ -139,19 +139,19 @@ describe("T10: StrikeReporter", () => {
     assert.equal(events.length, 1);
   });
 
-  test("httpSink 骨架：异常被 reporter 吞掉，事件滞留队列", async () => {
+  test("httpSink skeleton: exceptions swallowed by the reporter, events retained in queue", async () => {
     const reporter = new StrikeReporter(httpSink({ endpoint: "http://localhost/x" }), { flushIntervalMs: 0 });
     reporter.emit({ kind: "instance.started", instanceId: "i1", workflowId: "w", ts: "t" });
 
-    await reporter.flush(); // httpSink 抛"未实现"
-    assert.equal(reporter.stats().queued, 1); // 滞留，未丢
+    await reporter.flush(); // httpSink throws "not implemented"
+    assert.equal(reporter.stats().queued, 1); // retained, not dropped
     assert.ok(reporter.stats().flushed === 0);
   });
 });
 
 // ── sinks ────────────────────────────────────────────────
 describe("T10: sinks", () => {
-  test("fileSink 写 JSONL 可读回", async () => {
+  test("fileSink writes JSONL readable back", async () => {
     const filePath = join(tmpDir, "strike-log", "events.jsonl");
     const sink = fileSink(filePath);
 
@@ -166,15 +166,15 @@ describe("T10: sinks", () => {
   });
 });
 
-// ── 引擎集成 ─────────────────────────────────────────────
-describe("T10: 引擎集成（报时发射）", () => {
-  test("成功工作流 → started + terminal(success)", async () => {
+// ── Engine integration ───────────────────────────────────
+describe("T10: engine integration (Strike emission)", () => {
+  test("successful workflow → started + terminal(success)", async () => {
     clearAll(db);
     const { events, sink } = memorySink();
     const strikeEngine = new MoventumEngine(db, { strike: sink });
 
     insertSimpleWorkflow(strikeEngine, "wf-strike-ok", [
-      { id: asTrainId("step1"), type: "train.action.toolStart", name: "步骤1", params: {} },
+      { id: asTrainId("step1"), type: "train.action.toolStart", name: "Step 1", params: {} },
     ], "step1");
 
     const instanceId = strikeEngine.createInstance("wf-strike-ok", {});
@@ -189,7 +189,7 @@ describe("T10: 引擎集成（报时发射）", () => {
     assert.equal(events[1].outcome, "success");
   });
 
-  test("HITL → waiting；resume allow → resolved + terminal(success)", async () => {
+  test("HITL → waiting; resume allow → resolved + terminal(success)", async () => {
     clearAll(db);
     const { events, sink } = memorySink();
     const strikeEngine = new MoventumEngine(db, { strike: sink });
@@ -198,11 +198,11 @@ describe("T10: 引擎集成（报时发射）", () => {
       {
         id: asTrainId("approve"),
         type: "train.approval.hitl",
-        name: "审批",
-        params: { reason: "危险写入" },
+        name: "Approval",
+        params: { reason: "dangerous write" },
         next: [asTrainId("step")],
       },
-      { id: asTrainId("step"), type: "train.action.toolResult", name: "执行", params: {}, dependsOn: [asTrainId("approve")] },
+      { id: asTrainId("step"), type: "train.action.toolResult", name: "Execute", params: {}, dependsOn: [asTrainId("approve")] },
     ], "approve");
 
     const instanceId = strikeEngine.createInstance("wf-strike-hitl", {});
@@ -212,7 +212,7 @@ describe("T10: 引擎集成（报时发射）", () => {
     const waitingEv = events.find((e) => e.kind === "instance.waiting");
     assert.ok(waitingEv);
     assert.equal(waitingEv.nodeId, "approve");
-    assert.equal(waitingEv.reason, "危险写入");
+    assert.equal(waitingEv.reason, "dangerous write");
 
     const result = await strikeEngine.resume(instanceId, "allow");
     assert.equal(result.status, "success");
@@ -231,7 +231,7 @@ describe("T10: 引擎集成（报时发射）", () => {
     const strikeEngine = new MoventumEngine(db, { strike: sink });
 
     insertSimpleWorkflow(strikeEngine, "wf-strike-deny", [
-      { id: asTrainId("approve"), type: "train.approval.hitl", name: "审批", params: {} },
+      { id: asTrainId("approve"), type: "train.approval.hitl", name: "Approval", params: {} },
     ], "approve");
 
     const instanceId = strikeEngine.createInstance("wf-strike-deny", {});
@@ -245,7 +245,7 @@ describe("T10: 引擎集成（报时发射）", () => {
     assert.equal(terminal.outcome, "canceled");
   });
 
-  test("节点失败 → terminal(error)", async () => {
+  test("node failure → terminal(error)", async () => {
     clearAll(db);
     const { events, sink } = memorySink();
     const strikeEngine = new MoventumEngine(db, { strike: sink });
@@ -255,7 +255,7 @@ describe("T10: 引擎集成（报时发射）", () => {
     });
 
     insertSimpleWorkflow(strikeEngine, "wf-strike-err", [
-      { id: asTrainId("bad"), type: "train.action.toolStart", name: "坏节点", params: {} },
+      { id: asTrainId("bad"), type: "train.action.toolStart", name: "Bad node", params: {} },
     ], "bad");
 
     const instanceId = strikeEngine.createInstance("wf-strike-err", {});
@@ -267,7 +267,7 @@ describe("T10: 引擎集成（报时发射）", () => {
     assert.ok(started);
     assert.equal(terminal.outcome, "error");
 
-    // 恢复 handler
+    // Restore the handler
     registerHandler("train.action.toolStart", async (node) => ({
       nodeId: node.id,
       status: "success",
@@ -277,14 +277,14 @@ describe("T10: 引擎集成（报时发射）", () => {
     }));
   });
 
-  test("StrikeReporter 作为 emitter：emit 同步入队不抛错", async () => {
+  test("StrikeReporter as emitter: emit enqueues synchronously without throwing", async () => {
     clearAll(db);
     const { events, sink } = memorySink();
     const reporter = new StrikeReporter(sink, { flushIntervalMs: 0 });
     const strikeEngine = new MoventumEngine(db, { strike: reporter });
 
     insertSimpleWorkflow(strikeEngine, "wf-strike-rep", [
-      { id: asTrainId("s1"), type: "train.action.toolStart", name: "步骤", params: {} },
+      { id: asTrainId("s1"), type: "train.action.toolStart", name: "Step", params: {} },
     ], "s1");
 
     const instanceId = strikeEngine.createInstance("wf-strike-rep", {});

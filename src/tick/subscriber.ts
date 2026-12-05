@@ -1,41 +1,41 @@
 /**
- * Moventum Tick — 订阅器（lastSeq 维护 + 补帧契约）。
+ * Moventum Tick — subscriber (lastSeq maintenance + gap-fill contract).
  *
- * 职责单一：宿主事件 → mapHostEvent 映射 → 推给 sink。
- * subscriber 不做 SSE 重连（那是宿主 SSE 客户端的职责）；
- * 它只维护 lastSeq，宿主断线重连时用 getLastSeq() 作为 Last-Event-ID，
- * dewpoint 从该 seq 续传，实现无丢帧。
+ * Single responsibility: host events → mapHostEvent mapping → push to sinks.
+ * The subscriber does not do SSE reconnection (that is the host SSE client's job);
+ * it only maintains lastSeq. When the host reconnects it uses getLastSeq() as Last-Event-ID,
+ * dewpoint resumes from that seq, and no frame is lost.
  *
- * 补帧流程：
- *   1. 宿主订阅 SSE → 每帧构造 HostEvent → subscriber.onEvent()
- *   2. 网络断开 → 宿主用 subscriber.getLastSeq() 发起重连（Last-Event-ID 头）
- *   3. dewpoint 按 seq 续传 → subscriber 继续消费，无丢帧
+ * Gap-fill flow:
+ *   1. Host subscribes to SSE → each frame becomes a HostEvent → subscriber.onEvent()
+ *   2. Network drops → host reconnects using subscriber.getLastSeq() (Last-Event-ID header)
+ *   3. dewpoint resumes from seq → subscriber keeps consuming, no frame lost
  */
 
 import type { TickEvent } from "./events.ts";
 import { mapHostEvent, type HostEvent } from "./map.ts";
 
-// ── 宿主事件源契约 ───────────────────────────────────────
+// ── Host event source contract ───────────────────────────
 export interface HostEventSource {
   /**
-   * 订阅宿主事件流。宿主实现负责：
-   *   - SSE 连接与重连（重连时带 Last-Event-ID = subscriber.getLastSeq()）
-   *   - 把每帧 SSE 解析为 HostEvent 调 handler
-   * 返回取消订阅函数。
+   * Subscribe to the host event stream. The host implementation is responsible for:
+   *   - SSE connection and reconnection (reconnects carry Last-Event-ID = subscriber.getLastSeq())
+   *   - Parsing each SSE frame into a HostEvent and calling handler
+   * Returns an unsubscribe function.
    */
   subscribe(handler: (event: HostEvent) => void): () => void;
 }
 
-// ── sink 契约 ────────────────────────────────────────────
+// ── Sink contract ────────────────────────────────────────
 export interface TickSink {
   onTick(event: TickEvent): Promise<void> | void;
 }
 
-// ── 订阅器 ───────────────────────────────────────────────
+// ── Subscriber ───────────────────────────────────────────
 export class TickSubscriber {
   private lastSeq = 0;
   private unsubscribe: (() => void) | null = null;
-  /** 静默计数：透传但未产生 TickEvent 的事件数（诊断用） */
+  /** Silent count: events passed through that produced no TickEvent (for diagnostics) */
   private silentCount = 0;
   private readonly source: HostEventSource;
   private readonly sink: TickSink;
@@ -51,13 +51,13 @@ export class TickSubscriber {
     this.mapper = mapper;
   }
 
-  /** 开始订阅。 */
+  /** Start subscribing. */
   start(): void {
-    if (this.unsubscribe) return; // 已订阅
+    if (this.unsubscribe) return; // already subscribed
     this.unsubscribe = this.source.subscribe((event) => this.onEvent(event));
   }
 
-  /** 停止订阅（不重置 lastSeq，恢复后继续递增）。 */
+  /** Stop subscribing (does not reset lastSeq; keeps incrementing after recovery). */
   stop(): void {
     if (this.unsubscribe) {
       this.unsubscribe();
@@ -66,8 +66,8 @@ export class TickSubscriber {
   }
 
   /**
-   * 消费一个宿主事件：更新 lastSeq → 映射 → 逐个推 sink。
-   * seq 缺失的事件不推进 lastSeq（宿主无补帧能力时不破坏契约）。
+   * Consume one host event: update lastSeq → map → push to each sink.
+   * Events without seq do not advance lastSeq (keeps the contract intact when the host cannot gap-fill).
    */
   async onEvent(event: HostEvent): Promise<void> {
     if (typeof event.seq === "number" && event.seq > this.lastSeq) {
@@ -84,17 +84,17 @@ export class TickSubscriber {
     }
   }
 
-  /** 宿主重连时用作 Last-Event-ID 的 seq。 */
+  /** The seq used as Last-Event-ID when the host reconnects. */
   getLastSeq(): number {
     return this.lastSeq;
   }
 
-  /** 从指定 seq 恢复（进程重启后从 Barrel 读回 lastSeq 时用）。 */
+  /** Resume from a given seq (used when reading lastSeq back from the Barrel after a process restart). */
   resumeFrom(seq: number): void {
     this.lastSeq = seq;
   }
 
-  /** 诊断：静默透传的事件数。 */
+  /** Diagnostics: number of events passed through silently. */
   getSilentCount(): number {
     return this.silentCount;
   }

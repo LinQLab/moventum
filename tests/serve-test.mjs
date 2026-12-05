@@ -1,14 +1,14 @@
 /**
- * Moventum WebUI serve — 端到端测试（T-SERVE）。
+ * Moventum WebUI serve — end-to-end tests (T-SERVE).
  *
  * node tests/serve-test.mjs
  *
- * 场景（零依赖 HTTP 冒烟 + 审批闭环）：
- *   1. GET /            → 单文件 HTML
- *   2. GET /api/instances → 初始为空
- *   3. POST /api/run    → log 工作流 → 轮询到 success
- *   4. POST /api/run    → HITL 工作流 → waiting → POST approve allow → success
- *   5. POST /api/run    → 非法定义 → 400 fail-closed
+ * Scenarios (zero-dependency HTTP smoke + approval loop):
+ *   1. GET /            → single-file HTML
+ *   2. GET /api/instances → initially empty
+ *   3. POST /api/run    → log workflow → poll to success
+ *   4. POST /api/run    → HITL workflow → waiting → POST approve allow → success
+ *   5. POST /api/run    → invalid definition → 400 fail-closed
  */
 
 import { test, describe, before, after } from "node:test";
@@ -27,7 +27,7 @@ const { startServe } = await import("../src/serve/server.ts");
 let handle;
 
 before(async () => {
-  handle = await startServe({ port: 0 }); // 随机端口
+  handle = await startServe({ port: 0 }); // random port
 });
 
 after(async () => {
@@ -97,7 +97,7 @@ describe("moventum serve", () => {
 
     await waitUntil(async () => (await getInstanceStatus(instanceId)) === "success");
 
-    // 终态必须落 finished_at（UI 的 Took 依赖它）
+    // Terminal must stamp finished_at (the UI's Took depends on it)
     const detailRes = await fetch(`${base()}/api/instances/${instanceId}`);
     const detail = await detailRes.json();
     assert.ok(detail.instance.finished_at, "terminal instance must have finished_at");
@@ -123,12 +123,12 @@ describe("moventum serve", () => {
 
     await waitUntil(async () => (await getInstanceStatus(instanceId)) === "waiting");
 
-    // 列表里可见（前端网格数据源）
+    // Visible in the list (the frontend grid data source)
     const listRes = await fetch(`${base()}/api/instances`);
     const list = (await listRes.json()).instances;
     assert.ok(list.some((r) => r.id === instanceId && r.status === "waiting"));
 
-    // 审批 → success
+    // Approval → success
     const approveRes = await fetch(`${base()}/api/instances/${instanceId}/approve`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -176,7 +176,7 @@ describe("moventum serve", () => {
     const cancelBody = await cancelRes.json();
     assert.equal(cancelBody.status, "canceled");
 
-    // run 循环在节点 a 完成后的边界停住，b 不执行
+    // The run loop stops at the boundary after node a completes; b never executes
     await waitUntil(async () => {
       const detail = await (await fetch(`${base()}/api/instances/${instanceId}`)).json();
       return detail.executions.some((e) => e.node_id === "a" && e.status === "success");
@@ -188,10 +188,10 @@ describe("moventum serve", () => {
   });
 
   test("POST cancel: terminal instance → error", async () => {
-    // serve-hello 的实例已是 success
+    // The serve-hello instance is already success
     const list = (await (await fetch(`${base()}/api/instances`)).json()).instances;
     const done = list.find((r) => r.status === "success");
-    if (!done) return; // 前置用例未跑时跳过（不硬依赖执行顺序）
+    if (!done) return; // skip when earlier cases have not run (no hard dependency on execution order)
     const res = await fetch(`${base()}/api/instances/${done.id}/cancel`, { method: "POST" });
     assert.equal(res.status, 500);
     const body = await res.json();
@@ -199,9 +199,9 @@ describe("moventum serve", () => {
   });
 
   test("GET /api/instances keeps active instances visible beyond the 50-terminal cap", async () => {
-    // 直接往 Barrel 灌 55 个 success 实例 + 1 个 waiting，waiting 必须仍出现在列表里
+    // Pour 55 success instances + 1 waiting straight into the Barrel; waiting must still appear in the list
     const { initBarrel, insertInstance, upsertDefinition, clearAll } = await import("../src/barrel/repository.ts");
-    // serve 用的是它自己 initBarrel 的连接；此处拿同一数据目录重新打开
+    // serve uses its own initBarrel connection; here reopen the same data directory
     const db2 = initBarrel();
     upsertDefinition(db2, { id: "cap-test", name: "Cap Test", version: "1.0.0", definition: "{}" });
     for (let i = 0; i < 55; i++) {
@@ -218,8 +218,8 @@ describe("moventum serve", () => {
     const res = await fetch(`${base()}/api/instances`);
     const body = await res.json();
     const waiting = body.instances.filter((r) => r.status === "waiting");
-    // 第 4 个用例留下的 waiting 实例（在 approve 前，此处可能已被 approve）——
-    // 再造一个并断言 reason 存在
+    // The waiting instance left by case 4 (before approve; it may already be approved here) —
+    // create another one and assert the reason field exists
     const wf = {
       id: "serve-reason",
       name: "Serve Reason",
@@ -242,10 +242,10 @@ describe("moventum serve", () => {
     const row = list.find((r) => r.id === instanceId);
     assert.ok(row, "waiting instance should be listed");
     assert.equal(row.approval_reason, "verify ui reason display");
-    // 非 waiting 行不带该字段
+    // Non-waiting rows do not carry the field
     const done = list.find((r) => r.status === "success");
     if (done) assert.equal(done.approval_reason, undefined);
-    assert.ok(waiting.length >= 0); // 前段查询保持无异常
+    assert.ok(waiting.length >= 0); // queries above stayed exception-free
   });
 
   test("GET /vendor/* serves vendored CodeMirror assets", async () => {
@@ -256,7 +256,7 @@ describe("moventum serve", () => {
     assert.equal(css.status, 200);
     const mode = await fetch(`${base()}/vendor/json-mode.min.js`);
     assert.equal(mode.status, 200);
-    // 路径穿越防护
+    // Path traversal protection
     const evil = await fetch(`${base()}/vendor/..%2F..%2Fserver.ts`);
     assert.equal(evil.status, 404);
   });
@@ -268,7 +268,7 @@ describe("moventum serve", () => {
       stdio: ["ignore", "pipe", "pipe"],
     });
     try {
-      // 等 CLI 打印实际端口（--port 0 → 随机端口，从 stdout 解析）
+      // Wait for the CLI to print the actual port (--port 0 → random port, parsed from stdout)
       const port = await new Promise((resolve, reject) => {
         let buf = "";
         const timer = setTimeout(() => reject(new Error(`serve did not report a port; stdout=${buf}`)), 10_000);
@@ -279,7 +279,7 @@ describe("moventum serve", () => {
         });
         child.on("exit", (code) => { clearTimeout(timer); reject(new Error(`serve exited early: ${code}`)); });
       });
-      // TLA 死锁回归：进程必须真正持有服务（可响应请求）
+      // TLA deadlock regression: the process must actually hold the server (able to respond to requests)
       const res = await fetch(`http://127.0.0.1:${port}/`);
       assert.equal(res.status, 200);
     } finally {

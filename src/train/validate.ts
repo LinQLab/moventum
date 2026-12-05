@@ -1,13 +1,13 @@
 /**
- * Moventum Train — 工作流定义校验器（fail-closed，零外部依赖）。
+ * Moventum Train — workflow definition validator (fail-closed, zero external dependencies).
  *
- * 校验规则：
- *   1. entryNodeId 必须在 nodes 内
- *   2. next / dependsOn 引用的 id 必须存在（悬空边拒绝导入）
- *   3. 无环（DFS 三色标记）
- *   4. retry 约束：maxAttempts >= 1, backoffMultiplier > 0
+ * Validation rules:
+ *   1. entryNodeId must exist in nodes
+ *   2. ids referenced by next / dependsOn must exist (dangling edges are rejected on import)
+ *   3. no cycles (DFS three-color marking)
+ *   4. retry constraints: maxAttempts >= 1, backoffMultiplier > 0
  *
- * 所有错误带 path 定位，调用方可精确报告。
+ * All errors carry a path so callers can report precisely.
  */
 
 import type { TrainDefinition, TrainNode, TrainId } from "./types";
@@ -26,7 +26,7 @@ export function validateDefinition(def: TrainDefinition): ValidationResult {
   const errors: ValidationError[] = [];
   const nodeMap = new Map<TrainId, TrainNode>();
 
-  // 建索引
+  // Build the index
   for (const node of def.nodes) {
     if (nodeMap.has(node.id)) {
       errors.push({ path: `nodes.${node.id}`, message: `duplicate node id: ${node.id}` });
@@ -34,7 +34,7 @@ export function validateDefinition(def: TrainDefinition): ValidationResult {
     nodeMap.set(node.id, node);
   }
 
-  // 1. entryNodeId 必须存在
+  // 1. entryNodeId must exist
   if (!nodeMap.has(def.entryNodeId)) {
     errors.push({
       path: "entryNodeId",
@@ -42,7 +42,7 @@ export function validateDefinition(def: TrainDefinition): ValidationResult {
     });
   }
 
-  // 2. next / dependsOn 引用必须存在
+  // 2. next / dependsOn references must exist
   for (const node of def.nodes) {
     if (node.next) {
       for (const nextId of node.next) {
@@ -64,7 +64,7 @@ export function validateDefinition(def: TrainDefinition): ValidationResult {
         }
       }
     }
-    // 4. retry 约束
+    // 4. retry constraints
     if (node.retry) {
       if (node.retry.maxAttempts < 1) {
         errors.push({
@@ -81,12 +81,12 @@ export function validateDefinition(def: TrainDefinition): ValidationResult {
     }
   }
 
-  // 3. 无环检测（DFS 三色标记：白=未访问，灰=访问中，黑=已完成）
+  // 3. cycle detection (DFS three-color marking: white=unvisited, gray=visiting, black=done)
   const color = new Map<TrainId, "white" | "gray" | "black">();
   for (const id of nodeMap.keys()) color.set(id, "white");
 
   function dfs(id: TrainId): boolean {
-    // true = 发现环
+    // true = cycle found
     color.set(id, "gray");
     const node = nodeMap.get(id);
     if (node?.next) {

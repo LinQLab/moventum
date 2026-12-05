@@ -1,13 +1,13 @@
 /**
- * Moventum Tick — 事件契约（discriminated union）。
+ * Moventum Tick — event contract (discriminated union).
  *
- * TickEvent 是宿主事件流到引擎动作的中间表示：
- *   node     → 一次节点执行记录（started/success/error/skipped）
- *   waiting  → HITL 审批拦截（对应引擎 waiting 状态）
- *   resolved → 审批决议（allow/deny）
- *   instance → 实例级状态迁移（success/canceled 等终态语义）
+ * TickEvent is the intermediate representation between host event streams and engine actions:
+ *   node     → one node execution record (started/success/error/skipped)
+ *   waiting  → HITL approval interception (maps to the engine waiting state)
+ *   resolved → approval resolved (allow/deny)
+ *   instance → instance-level state transition (terminal semantics such as success/canceled)
  *
- * 一个宿主事件可产生零到多个 TickEvent（见 map.ts）。
+ * One host event can produce zero to many TickEvents (see map.ts).
  */
 
 import type { ExecutionStatus, MoventumNodeType } from "../train/types.ts";
@@ -26,7 +26,7 @@ export type TickEvent =
   | { kind: "resolved"; nodeId: string; decision: "allow" | "deny" }
   | { kind: "instance"; status: ExecutionStatus };
 
-/** TickEvent 判别守卫：宿主侧 sink 实现用 switch (event.kind) 窄化。 */
+/** TickEvent discriminated guard: host-side sink implementations narrow via switch (event.kind). */
 export function isTickEvent(value: unknown): value is TickEvent {
   if (typeof value !== "object" || value === null) return false;
   const kind = (value as { kind?: unknown }).kind;

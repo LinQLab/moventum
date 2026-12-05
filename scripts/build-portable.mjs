@@ -1,16 +1,16 @@
 /**
- * build-portable.mjs — 打绿色免安装 Windows 便携包。
+ * build-portable.mjs — build the green, install-free Windows portable package.
  *
- * 产物 moventum-portable-<version>.zip：
- *   node.exe              内置 Node 运行时（win-x64），解压即用不装环境
- *   moventum/             源码（src + examples + package.json + README）
- *   moventum.cmd          CLI 启动器（任意目录可用）
- *   moventum.ps1          PowerShell 启动器
- *   START-HERE.cmd        双击：起 WebUI + 自动开浏览器，数据落包内 data/
- *   README-PORTABLE.txt   三步上手说明
+ * Artifact moventum-portable-<version>.zip:
+ *   node.exe              bundled Node runtime (win-x64), unzip and run — no environment setup
+ *   moventum/             source (src + examples + package.json + README)
+ *   moventum.cmd          CLI launcher (usable from any directory)
+ *   moventum.ps1          PowerShell launcher
+ *   START-HERE.cmd        double-click: starts the WebUI + opens a browser automatically, data lands in the package's data/
+ *   README-PORTABLE.txt   three-step getting-started note
  *
- * 用法：node scripts/build-portable.mjs
- * Node zip 自动从 nodejs.org 下载（缓存到 .cache/），失败时用 --node-zip 指定本地 zip。
+ * Usage: node scripts/build-portable.mjs
+ * The Node zip is downloaded automatically from nodejs.org (cached in .cache/); on failure pass a local zip via --node-zip.
  */
 import { copyFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -24,14 +24,14 @@ const PKG = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
 const CACHE = join(ROOT, ".cache");
 const STAGE = join(ROOT, "dist", "moventum-portable");
 
-// Node 版本：跟 engines 下限对齐的 LTS 线，优先用本机同版本
+// Node version: the LTS line matching the engines floor; prefer the locally installed same version
 const localMajor = Number(process.versions.node.split(".")[0]);
 const NODE_VERSION = localMajor >= 22 ? process.versions.node : "22.23.4";
 const NODE_ZIP_URL = `https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-win-x64.zip`;
 
 function sh(cmd, args, opts = {}) {
   const r = spawnSync(cmd, args, { stdio: "inherit", ...opts, shell: false });
-  // robocopy: 0-7 都算成功（1=复制了文件），>=8 才是失败
+  // robocopy: 0-7 all count as success (1 = files copied); >= 8 is failure
   const ok = cmd === "robocopy" ? r.status !== null && r.status < 8 : r.status === 0;
   if (!ok) throw new Error(`${cmd} ${args.join(" ")} → exit ${r.status}`);
 }
@@ -39,7 +39,7 @@ function sh(cmd, args, opts = {}) {
 async function ensureNodeZip() {
   mkdirSync(CACHE, { recursive: true });
   const cached = join(CACHE, `node-v${NODE_VERSION}-win-x64.zip`);
-  // 完整的 win-x64 zip 均大于 25MB；小文件视为上次中断的残骸
+  // a complete win-x64 zip is always > 25MB; smaller files are treated as debris from an interrupted download
   if (existsSync(cached) && statSync(cached).size > 25 * 1024 * 1024) return cached;
 
   const override = process.argv.find((a) => a.startsWith("--node-zip="));
@@ -48,7 +48,7 @@ async function ensureNodeZip() {
   if (existsSync(cached)) rmSync(cached, { force: true });
   console.log(`downloading node v${NODE_VERSION} (win-x64)…`);
   const res = await fetch(NODE_ZIP_URL, { redirect: "follow" });
-  if (!res.ok) throw new Error(`download failed: HTTP ${res.status} — 手动下载后用 --node-zip=<path> 重跑`);
+  if (!res.ok) throw new Error(`download failed: HTTP ${res.status} — download it manually and rerun with --node-zip=<path>`);
   const expected = Number(res.headers.get("content-length") || 0);
   await pipeline(Readable.fromWeb(res.body), createWriteStream(cached));
   const got = statSync(cached).size;
@@ -59,11 +59,11 @@ async function ensureNodeZip() {
 }
 
 function main() {
-  // ── 干净 stage ──
+  // ── Clean stage ──────────────────────────────────────────
   rmSync(STAGE, { recursive: true, force: true });
   mkdirSync(STAGE, { recursive: true });
 
-  // ── 源码 ──
+  // ── Source ───────────────────────────────────────────────
   const app = join(STAGE, "moventum");
   mkdirSync(app, { recursive: true });
   for (const entry of ["src", "examples"]) {
@@ -72,15 +72,15 @@ function main() {
   for (const entry of ["package.json", "README.md", "LICENSE"]) {
     if (existsSync(join(ROOT, entry))) copyFileSync(join(ROOT, entry), join(app, entry));
   }
-  // robocopy 对"成功"返回 1，统一放行（上面 sh 只拦 >=2 会漏，这里补一道存在性检查）
+  // robocopy returns 1 for "success"; let it through (the sh wrapper above only rejects >= 2 and would miss it — this adds an existence check)
   if (!existsSync(join(app, "src", "cli", "cli.ts"))) throw new Error("robocopy failed to stage src/");
 
-  // ── 启动器 ──
+  // ── Launchers ────────────────────────────────────────────
   writeFileSync(
     join(STAGE, "moventum.cmd"),
     [
       "@echo off",
-      'rem moventum CLI — 数据落本包 data/ 目录',
+      'rem moventum CLI — data lives in the bundled data/ directory',
       'if not defined MOVENTUM_DATA_DIR set "MOVENTUM_DATA_DIR=%~dp0data"',
       '"%~dp0node.exe" "%~dp0moventum\\src\\cli\\cli.ts" %*',
       "exit /b %ERRORLEVEL%",
@@ -91,7 +91,7 @@ function main() {
   writeFileSync(
     join(STAGE, "moventum.ps1"),
     [
-      "# moventum CLI — 数据落本包 data/ 目录",
+      "# moventum CLI — data lives in the bundled data/ directory",
       '$env:MOVENTUM_DATA_DIR = Join-Path $PSScriptRoot "data"',
       '& (Join-Path $PSScriptRoot "node.exe") (Join-Path $PSScriptRoot "moventum\\src\\cli\\cli.ts") @args',
       "exit $LASTEXITCODE",
@@ -139,14 +139,14 @@ function main() {
 
 main();
 
-// run() 主流程放这里：async 下载 + 打包
+// run() main flow lives here: async download + packaging
 async function run() {
   const zipPath = await ensureNodeZip();
-  // 系统 bsdtar（C:\Windows\System32\tar.exe）原生支持 zip 读/写；
-  // Git Bash 的 GNU tar 不行（无 zip 支持 + 把 C:\ 当 ssh 主机）
+  // System bsdtar (C:\Windows\System32\tar.exe) natively supports reading/writing zip;
+  // Git Bash GNU tar does not (no zip support + treats C:\ as an ssh host)
   const BSDTAR = "C:\\Windows\\System32\\tar.exe";
 
-  // 解 node.exe：整包解到临时目录
+  // Extract node.exe: unpack the whole zip into a temp dir
   const tmp = join(CACHE, "node-extract");
   rmSync(tmp, { recursive: true, force: true });
   mkdirSync(tmp, { recursive: true });
@@ -156,7 +156,7 @@ async function run() {
   rmSync(exe, { force: true });
   copyFileSync(join(inner, "node.exe"), exe);
 
-  // ── zip 打包 ──
+  // ── Zip packaging ────────────────────────────────────────
   const outZip = join(ROOT, "dist", `moventum-portable-${PKG.version}.zip`);
   rmSync(outZip, { force: true });
   sh(BSDTAR, ["-a", "-c", "-f", outZip, "-C", join(ROOT, "dist"), "moventum-portable"]);

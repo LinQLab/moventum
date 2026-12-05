@@ -1,6 +1,6 @@
--- Moventum Barrel：工作流定义、实例、节点执行、审批 四表
--- 独立数据文件 moventum.sqlite（MOVENTUM_DATA_DIR 控制，默认 ~/.moventum/storage）。
--- 执行方式：由 src/barrel/sqlite.ts 的 openDatabase 打开后 exec 本文件（同仓库）。
+-- Moventum Barrel: four tables — workflow definitions, instances, node executions, approvals
+-- Standalone data file moventum.sqlite (MOVENTUM_DATA_DIR controls location, default ~/.moventum/storage).
+-- Applied by src/barrel/sqlite.ts openDatabase (same repository) which execs this file.
 
 CREATE TABLE IF NOT EXISTS workflow_definitions (
   id TEXT PRIMARY KEY,
@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS workflow_instances (
   error TEXT
 );
 
--- 幂等唯一键：崩溃恢复重跑不产生重复副作用
+-- Idempotent unique keys: crash-recovery replays never duplicate side effects
 CREATE TABLE IF NOT EXISTS node_executions (
   id TEXT PRIMARY KEY,
   instance_id TEXT NOT NULL REFERENCES workflow_instances(id),

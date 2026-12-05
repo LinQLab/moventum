@@ -1,12 +1,12 @@
 /**
- * Moventum Regulator — 门禁契约 + nornpass provider + 引擎集成测试（T9）。
+ * Moventum Regulator — gate contract + nornpass provider + engine integration tests (T9).
  *
  * node tests/regulator-test.mjs
  *
- * 覆盖：
- *   契约：failClosedGate 三态（pass 透传 / block 透传 / 异常→GATE_UNAVAILABLE / 坏数据→GATE_UNAVAILABLE）
- *   provider：nornpass 结果映射（verdict=pass/block/malformed/finding 变体）
- *   引擎：writeFile 被 block → 实例 error + GATE_BLOCKED + finding 落库可定位
+ * Coverage:
+ *   contract: failClosedGate three states (pass through / block through / exception→GATE_UNAVAILABLE / bad data→GATE_UNAVAILABLE)
+ *   provider: nornpass result mapping (verdict=pass/block/malformed/finding variants)
+ *   engine: writeFile blocked → instance error + GATE_BLOCKED + finding persisted and locatable
  */
 
 import { test, describe, before, after } from "node:test";
@@ -38,8 +38,8 @@ after(() => {
   try { unlinkSync(join(tmpDir, "storage/moventum.sqlite-shm")); } catch {}
 });
 
-// ── 契约测试：failClosedGate ─────────────────────────────
-describe("T9: failClosedGate 契约", () => {
+// ── Contract tests: failClosedGate ───────────────────────
+describe("T9: failClosedGate contract", () => {
   const input = {
     phase: "pre",
     nodeId: "n1",
@@ -48,7 +48,7 @@ describe("T9: failClosedGate 契约", () => {
     payload: { path: "a.ts", content: "x" },
   };
 
-  test("pass 透传", async () => {
+  test("pass passes through", async () => {
     const provider = {
       name: "stub",
       check: async () => ({ passed: true, findings: [], provider: "stub" }),
@@ -57,22 +57,22 @@ describe("T9: failClosedGate 契约", () => {
     assert.equal(result.passed, true);
   });
 
-  test("block 透传（findings 原样）", async () => {
+  test("block passes through (findings verbatim)", async () => {
     const provider = {
       name: "stub",
       check: async () => ({
         passed: false,
-        findings: [{ rule: "secret-lock", message: "越权写出" }],
+        findings: [{ rule: "secret-lock", message: "unauthorized write" }],
         provider: "stub",
       }),
     };
     const result = await failClosedGate(provider).check(input);
     assert.equal(result.passed, false);
     assert.equal(result.findings[0].rule, "secret-lock");
-    assert.equal(result.findings[0].message, "越权写出");
+    assert.equal(result.findings[0].message, "unauthorized write");
   });
 
-  test("provider 抛异常 → GATE_UNAVAILABLE（fail-closed）", async () => {
+  test("provider throws → GATE_UNAVAILABLE (fail-closed)", async () => {
     const provider = {
       name: "stub",
       check: async () => {
@@ -85,10 +85,10 @@ describe("T9: failClosedGate 契约", () => {
     assert.ok(result.findings[0].message.includes("connection refused"));
   });
 
-  test("provider 返回坏数据 → GATE_UNAVAILABLE（fail-closed）", async () => {
+  test("provider returns bad data → GATE_UNAVAILABLE (fail-closed)", async () => {
     const provider = {
       name: "stub",
-      // @ts-ignore 故意返回坏形状
+      // @ts-ignore deliberately return a bad shape
       check: async () => ({ foo: "bar" }),
     };
     const result = await failClosedGate(provider).check(input);
@@ -98,16 +98,16 @@ describe("T9: failClosedGate 契约", () => {
   });
 });
 
-// ── requiresGate 规则 ────────────────────────────────────
-describe("T9: requiresGate 规则", () => {
-  test("writeFile 需要门禁，toolStart 不需要", () => {
+// ── requiresGate rules ───────────────────────────────────
+describe("T9: requiresGate rules", () => {
+  test("writeFile requires a gate, toolStart does not", () => {
     assert.equal(requiresGate("train.action.writeFile"), true);
     assert.equal(requiresGate("train.action.toolStart"), false);
     assert.equal(requiresGate("train.approval.hitl"), false);
   });
 });
 
-// ── nornpass provider 映射 ───────────────────────────────
+// ── nornpass provider mapping ────────────────────────────
 describe("T9: nornpass provider", () => {
   const input = {
     phase: "pre",
@@ -125,41 +125,41 @@ describe("T9: nornpass provider", () => {
     assert.equal(result.traceId, "t-1");
   });
 
-  test("verdict=block + finding 对象 → 映射 findings", async () => {
+  test("verdict=block + finding object → maps findings", async () => {
     const mod = {
       run: async () => ({
         verdict: "block",
-        finding: { rule: "secret-lock", message: "检测到密钥泄漏" },
+        finding: { rule: "secret-lock", message: "secret leak detected" },
       }),
     };
     const result = await createNornpassGate(mod).check(input);
     assert.equal(result.passed, false);
     assert.equal(result.findings[0].rule, "secret-lock");
-    assert.equal(result.findings[0].message, "检测到密钥泄漏");
+    assert.equal(result.findings[0].message, "secret leak detected");
   });
 
-  test("verdict=block + finding 字符串 → 降级映射", async () => {
+  test("verdict=block + finding string → degraded mapping", async () => {
     const mod = { run: async () => ({ verdict: "block", finding: "plain string reason" }) };
     const result = await createNornpassGate(mod).check(input);
     assert.equal(result.passed, false);
     assert.equal(result.findings[0].message, "plain string reason");
   });
 
-  test("verdict=block 无 finding → 占位 finding（可定位）", async () => {
+  test("verdict=block without finding → placeholder finding (locatable)", async () => {
     const mod = { run: async () => ({ verdict: "block" }) };
     const result = await createNornpassGate(mod).check(input);
     assert.equal(result.passed, false);
     assert.equal(result.findings[0].rule, "NORNPASS_BLOCK");
   });
 
-  test("verdict 未知 → NORNPASS_MALFORMED 防御性 block", async () => {
+  test("unknown verdict → NORNPASS_MALFORMED defensive block", async () => {
     const mod = { run: async () => ({ verdict: "weird" }) };
     const result = await createNornpassGate(mod).check(input);
     assert.equal(result.passed, false);
     assert.equal(result.findings[0].rule, "NORNPASS_MALFORMED");
   });
 
-  test("scenario 带组合级场景域 dogfood-mistcode", async () => {
+  test("scenario carries the portfolio-level scenario domain dogfood-mistcode", async () => {
     let captured = null;
     const mod = {
       run: async (inp) => {
@@ -173,21 +173,21 @@ describe("T9: nornpass provider", () => {
   });
 });
 
-// ── 引擎集成：writeFile 被 block ─────────────────────────
-describe("T9: 引擎集成（门禁拦截）", () => {
+// ── Engine integration: writeFile blocked ────────────────
+describe("T9: engine integration (gate interception)", () => {
   function setupBlockingWorkflow(gate) {
     clearAll(db);
     const gatedEngine = new MoventumEngine(db, { gate });
 
     const def = {
       id: "wf-gate",
-      name: "门禁",
+      name: "Gate",
       version: "1.0.0",
       nodes: [
         {
           id: asTrainId("write"),
           type: "train.action.writeFile",
-          name: "写文件",
+          name: "Write file",
           params: { path: "/etc/hosts", content: "malicious" },
         },
       ],
@@ -200,12 +200,12 @@ describe("T9: 引擎集成（门禁拦截）", () => {
     return { gatedEngine, run: () => gatedEngine.run(gatedEngine.createInstance("wf-gate", {})) };
   }
 
-  test("block → 实例 error + GATE_BLOCKED + finding 落库可定位", async () => {
+  test("block → instance error + GATE_BLOCKED + finding persisted and locatable", async () => {
     const gate = {
       name: "stub-gate",
       check: async () => ({
         passed: false,
-        findings: [{ rule: "secret-lock", message: "越权写出 /etc/hosts" }],
+        findings: [{ rule: "secret-lock", message: "unauthorized write to /etc/hosts" }],
         provider: "stub-gate",
       }),
     };
@@ -217,9 +217,9 @@ describe("T9: 引擎集成（门禁拦截）", () => {
     assert.ok(result.error);
     assert.equal(result.error.code, "GATE_BLOCKED");
     assert.ok(result.error.message.includes("secret-lock"));
-    assert.ok(result.error.message.includes("越权写出 /etc/hosts"));
+    assert.ok(result.error.message.includes("unauthorized write to /etc/hosts"));
 
-    // finding 落库：node_executions 里 status=error，output 带 findings
+    // finding persisted: node_executions has status=error, output carries findings
     const instanceId = result.id;
     const execs = getNodeExecutions(db, instanceId);
     assert.equal(execs.length, 1);
@@ -229,7 +229,7 @@ describe("T9: 引擎集成（门禁拦截）", () => {
     assert.equal(output.findings[0].rule, "secret-lock");
   });
 
-  test("gate 异常 → fail-closed 拒绝（实例 error，不执行节点）", async () => {
+  test("gate exception → fail-closed denial (instance error, node not executed)", async () => {
     const gate = {
       name: "broken-gate",
       check: async () => {
@@ -246,7 +246,7 @@ describe("T9: 引擎集成（门禁拦截）", () => {
     assert.ok(result.error.message.includes("gate down"));
   });
 
-  test("pass → 正常执行（无 handler 则 skipped，不拦截）", async () => {
+  test("pass → executes normally (skipped when no handler, no interception)", async () => {
     const gate = {
       name: "ok-gate",
       check: async () => ({ passed: true, findings: [], provider: "ok-gate" }),
@@ -255,7 +255,7 @@ describe("T9: 引擎集成（门禁拦截）", () => {
     const { run } = setupBlockingWorkflow(failClosedGate(gate));
     const result = await run();
 
-    // writeFile 无 handler 注册 → skipped，但门禁没拦
+    // writeFile has no handler registered → skipped, but the gate did not block
     assert.equal(result.status, "success");
     const execs = getNodeExecutions(db, result.id);
     assert.equal(execs[0].status, "skipped");

@@ -1,13 +1,13 @@
 /**
- * Moventum Escapement — 执行引擎。
+ * Moventum Escapement — execution engine.
  *
- * 按 DAG 拓扑序执行节点，每节点写 Barrel，支持 HITL 审批拦截（waiting）。
+ * Executes nodes in DAG topological order, writes the Barrel at every node, supports HITL approval interception (waiting).
  *
- * 设计：
- *   - 节点处理器通过 registerHandler 注册（依赖注入，引擎不持有具体实现）
- *   - 拓扑排序用 Kahn's algorithm（从 entryNodeId 可达子图）
- *   - 状态迁移唯一入口是 state.ts 的 transfer()（fail-closed）
- *   - 每节点执行前后写 Barrel（崩溃恢复依据）
+ * Design:
+ *   - Node handlers registered via registerHandler (dependency injection; engine holds no concrete implementations)
+ *   - Topological sort via Kahn's algorithm (reachable subgraph from entryNodeId)
+ *   - The single entry point for state transitions is transfer() in state.ts (fail-closed)
+ *   - Barrel written before and after every node (basis for crash recovery)
  */
 
 import type { TrainDefinition, TrainNode, TrainId, WorkflowInstance, NodeExecutionResult, MoventumNodeType, ExecutionStatus } from "../train/types.ts";
@@ -17,7 +17,7 @@ import { run } from "../barrel/sqlite.ts";
 import { requiresGate, type GateProvider } from "../regulator/gate.ts";
 import type { StrikeEvent, StrikeEmitter } from "../strike/events.ts";
 
-// ── 类型 ─────────────────────────────────────────────────
+// ── Types ────────────────────────────────────────────────
 export interface ExecutionContext {
   instanceId: string;
   workflowId: string;
@@ -27,7 +27,7 @@ export interface ExecutionContext {
 
 export type NodeHandler = (node: TrainNode, ctx: ExecutionContext) => Promise<NodeExecutionResult>;
 
-// ── 节点处理器注册表 ─────────────────────────────────────
+// ── Node handler registry ────────────────────────────────
 const handlers = new Map<MoventumNodeType, NodeHandler>();
 
 export function registerHandler(type: MoventumNodeType, handler: NodeHandler): void {
@@ -38,11 +38,11 @@ export function getHandler(type: MoventumNodeType): NodeHandler | undefined {
   return handlers.get(type);
 }
 
-// ── 拓扑排序（Kahn's algorithm，从 entryNodeId 可达子图）──
+// ── Topological sort (Kahn's algorithm, reachable subgraph from entryNodeId) ──
 export function topoSort(nodes: TrainNode[], entryId: TrainId): TrainNode[] {
   const nodeMap = new Map<TrainId, TrainNode>(nodes.map((n) => [n.id, n]));
 
-  // BFS 找可达节点
+  // BFS to find reachable nodes
   const reachable = new Set<TrainId>();
   const queue: TrainId[] = [entryId];
   while (queue.length > 0) {
@@ -55,7 +55,7 @@ export function topoSort(nodes: TrainNode[], entryId: TrainId): TrainNode[] {
     }
   }
 
-  // 在可达子图上做 Kahn's
+  // Run Kahn's on the reachable subgraph
   const inDegree = new Map<TrainId, number>();
   const adjList = new Map<TrainId, TrainId[]>();
   for (const id of reachable) {
@@ -91,13 +91,13 @@ export function topoSort(nodes: TrainNode[], entryId: TrainId): TrainNode[] {
   return sorted;
 }
 
-// ── 引擎 ─────────────────────────────────────────────────
+// ── Engine ───────────────────────────────────────────────
 export class MoventumEngine {
   private db: ReturnType<typeof import("../barrel/repository.ts").initBarrel>;
   private defs: Map<string, TrainDefinition> = new Map();
-  /** 可选门禁（Regulator）：requiresGate 节点执行前拦截，fail-closed */
+  /** Optional gate (Regulator): intercepts requiresGate nodes before execution, fail-closed */
   private gate: GateProvider | null;
-  /** 可选报时（Strike）：实例级事件发射器，上报失败不阻塞引擎 */
+  /** Optional reporting (Strike): instance-level event emitter; reporting failures never block the engine */
   private strike: StrikeEmitter | null;
 
   constructor(
@@ -109,13 +109,13 @@ export class MoventumEngine {
     this.strike = options.strike ?? null;
   }
 
-  /** 发射报时事件：吞掉一切异常（上报永不阻塞引擎）。 */
+  /** Emit a Strike event: swallow every exception (reporting never blocks the engine). */
   private report(event: StrikeEvent): void {
     if (!this.strike) return;
     try {
       this.strike.emit(event);
     } catch {
-      // 上报失败永不阻塞引擎（reporter 侧还有队列重试兜底）
+      // Reporting failures never block the engine (the reporter also has queue-retry as backstop)
     }
   }
 
@@ -123,12 +123,12 @@ export class MoventumEngine {
     return new Date().toISOString();
   }
 
-  /** 注册工作流定义（内存缓存，引擎执行时使用） */
+  /** Register a workflow definition (in-memory cache, used during engine execution) */
   registerDefinition(def: TrainDefinition): void {
     this.defs.set(def.id, def);
   }
 
-  /** 创建工作流实例并写入 Barrel */
+  /** Create a workflow instance and write it to the Barrel */
   createInstance(workflowId: string, inputs: Record<string, unknown> = {}): string {
     const def = this.defs.get(workflowId);
     if (!def) throw new Error(`workflow definition not found: ${workflowId}`);
@@ -147,14 +147,14 @@ export class MoventumEngine {
   }
 
   /**
-   * 执行工作流实例。
+   * Execute a workflow instance.
    *
-   * 从 entryNodeId 或 currentNodeId（断点恢复）开始，按拓扑序执行。
-   * 遇到 approval.hitl 节点时，如果未决议，实例 → waiting 并返回。
-   * 所有节点完成后，实例 → success。
+   * Starts from entryNodeId or currentNodeId (checkpoint recovery), executing in topological order.
+   * On an approval.hitl node, if unresolved, the instance → waiting and the engine returns.
+   * After all nodes complete, the instance → success.
    */
   async run(instanceId: string): Promise<WorkflowInstance> {
-    // 加载实例
+    // Load instance
     const row = getInstance(this.db, instanceId);
     if (!row) throw new Error(`instance not found: ${instanceId}`);
 
@@ -170,18 +170,18 @@ export class MoventumEngine {
       traceId: row.trace_id ?? undefined,
     };
 
-    // 加载定义
+    // Load definition
     const defRow = getDefinition(this.db, instance.workflowId);
     if (!defRow) throw new Error(`definition not found: ${instance.workflowId}`);
     const def: TrainDefinition = JSON.parse(defRow.definition);
 
-    // 拓扑排序
+    // Topological sort
     const sorted = topoSort(def.nodes, def.entryNodeId);
     if (sorted.length === 0) {
       throw new Error("no reachable nodes from entry");
     }
 
-    // 状态迁移：new → running
+    // State transition: new → running
     if (instance.status === "new") {
       instance.status = transfer("new", "running");
       updateInstanceStatus(this.db, instanceId, "running");
@@ -195,7 +195,7 @@ export class MoventumEngine {
       previousOutputs: new Map(),
     };
 
-    // 跳过已执行的节点（断点恢复时从 currentNodeId 续跑）
+    // Skip already-executed nodes (checkpoint recovery resumes from currentNodeId)
     let startIndex = 0;
     if (instance.currentNodeId) {
       const idx = sorted.findIndex((n) => n.id === instance.currentNodeId);
@@ -203,9 +203,9 @@ export class MoventumEngine {
     }
 
     for (let i = startIndex; i < sorted.length; i++) {
-      // ── 协作取消检查点：每节点边界从 Barrel 重读实例状态 ──
-      // 跨进程取消（CLI/WebUI 置 canceled）同样生效；当前节点已完成、
-      // 意图已落定，无半截副作用。正在执行的节点不会被中断。
+      // ── Cooperative cancel checkpoint: re-read instance status from the Barrel at every node boundary ──
+      // Cross-process cancels (CLI/WebUI setting canceled) take effect the same way; the current node is
+      // already finished, the intent already settled — no half-applied side effects. A node mid-execution is not interrupted.
       const live = getInstance(this.db, instanceId);
       if (live && live.status === "canceled") {
         instance.status = "canceled";
@@ -215,38 +215,38 @@ export class MoventumEngine {
 
       const node = sorted[i];
 
-      // 检查 dependsOn 依赖是否满足
+      // Check whether dependsOn dependencies are satisfied
       if (node.dependsOn) {
         for (const depId of node.dependsOn) {
           if (!ctx.previousOutputs.has(depId)) {
-            // 依赖未执行，跳过此节点
+            // Dependency not executed — skip this node
             continue;
           }
         }
       }
 
-      // HITL 审批节点
+      // HITL approval node
       if (node.type === "train.approval.hitl") {
         const approval = getApproval(this.db, instanceId);
         if (approval && approval.decision === "allow") {
-          // 已批准，跳过
+          // Already approved — skip
           continue;
         }
         if (approval && approval.decision === "deny") {
-          // 已拒绝 → canceled
+          // Already denied → canceled
           instance.status = transfer(instance.status, "canceled");
           updateInstanceStatus(this.db, instanceId, "canceled");
           this.report({ kind: "instance.terminal", instanceId, outcome: "canceled", ts: this.now() });
           return instance;
         }
 
-        // 未决议 → 持久化 waiting，返回
+        // Unresolved → persist waiting and return
         instance.status = transfer(instance.status, "waiting");
         instance.currentNodeId = node.id;
         updateInstanceStatus(this.db, instanceId, "waiting", node.id);
 
-        // 写入审批请求
-        const reason = (node.params.reason as string) ?? "HITL 审批请求";
+        // Write the approval request
+        const reason = (node.params.reason as string) ?? "HITL approval request";
         insertApproval(this.db, {
           id: `${instanceId}-${node.id}-approval`,
           instance_id: instanceId,
@@ -259,29 +259,29 @@ export class MoventumEngine {
         return instance;
       }
 
-      // ── 幂等闸口（write-ahead intent）──────────────────────
-      // 每个副作用节点执行前先查执行记录：
-      //   终态已存在 → 断点恢复跳过；started 残留 → 崩溃于执行中途，
-      //   副作用结果未知：非幂等节点 fail-safe 置 error，幂等节点复用记录重跑。
-      const attempt = 1; // 重试策略实装后递增
+      // ── Idempotency gate (write-ahead intent) ───────────────
+      // Before every side-effecting node, check the execution record:
+      //   terminal exists → checkpoint recovery skips; started residue → crashed mid-execution,
+      //   side-effect outcome unknown: non-idempotent node fails safe to error, idempotent node reuses the record and reruns.
+      const attempt = 1; // increments once retry policy lands
       const execId = nodeExecutionId(instanceId, node.id, attempt);
       const existing = getNodeExecution(this.db, execId);
 
       if (existing && existing.status !== "started") {
-        // 已有终态（断点恢复）→ 不重复执行
+        // Terminal already exists (checkpoint recovery) → do not execute again
         continue;
       }
 
       if (existing && existing.status === "started" && !node.idempotent) {
-        // 副作用可能已发生且不可安全重跑 → fail-safe 交人工
+        // Side effect may have happened and cannot be safely rerun → fail-safe to a human
         instance.status = transfer(instance.status, "error");
         updateInstanceStatus(this.db, instanceId, "error");
         this.report({ kind: "instance.terminal", instanceId, outcome: "error", ts: this.now() });
         instance.error = {
           nodeId: node.id,
           message:
-            `节点 "${node.id}" 存在未决执行意图（崩溃于副作用执行中途，结果未知），` +
-            `且未声明 idempotent。人工确认后可：删除该执行记录重试，或在定义中声明 idempotent: true。`,
+            `Node "${node.id}" has an unresolved execution intent (crashed mid-side-effect, outcome unknown) ` +
+            `and does not declare idempotent. After manual review: delete the execution record to retry, or declare idempotent: true in the definition.`,
           code: "INTENT_UNRESOLVED",
           timestamp: this.now(),
           retryable: false,
@@ -290,7 +290,7 @@ export class MoventumEngine {
       }
 
       if (!existing) {
-        // 首次执行：写执行前意图（崩溃恢复依据）
+        // First execution: write the pre-execution intent (basis for crash recovery)
         insertNodeIntent(this.db, {
           id: execId,
           instance_id: instanceId,
@@ -300,9 +300,9 @@ export class MoventumEngine {
           attempt,
         });
       }
-      // existing.started + idempotent → 复用同一条记录，直接重跑
+      // existing.started + idempotent → reuse the same record and rerun directly
 
-      // ── Regulator：requiresGate 节点执行前拦截（pre 阶段，fail-closed）──
+      // ── Regulator: intercept requiresGate nodes before execution (pre phase, fail-closed) ──
       if (this.gate && requiresGate(node.type)) {
         const gateResult = await this.gate.check({
           phase: "pre",
@@ -314,7 +314,7 @@ export class MoventumEngine {
 
         if (!gateResult.passed) {
           const findingText = gateResult.findings.map((f) => `${f.rule}: ${f.message}`).join("; ");
-          // gate 拦截 = 节点未执行、无副作用：意图记录直接落定为 error
+          // Gate block = node not executed, no side effects: settle the intent record directly as error
           resolveNodeIntent(
             this.db,
             execId,
@@ -336,10 +336,10 @@ export class MoventumEngine {
         }
       }
 
-      // 普通节点：执行
+      // Regular node: execute
       const handler = handlers.get(node.type);
       if (!handler) {
-        // 无 handler，标记为 skipped（无副作用，意图直接落定）
+        // No handler — mark as skipped (no side effects, intent settles directly)
         resolveNodeIntent(this.db, execId, "skipped", JSON.stringify({ reason: "no handler registered" }), 0);
         continue;
       }
@@ -359,7 +359,7 @@ export class MoventumEngine {
         };
       }
 
-      // 意图落定：原地 UPDATE 为终态（同一条记录，幂等键不漂移）
+      // Intent settle: UPDATE in place to terminal (same record, idempotency key never drifts)
       resolveNodeIntent(
         this.db,
         execId,
@@ -368,10 +368,10 @@ export class MoventumEngine {
         result.durationMs,
       );
 
-      // 保存输出供后续节点使用
+      // Save output for downstream nodes
       ctx.previousOutputs.set(node.id, result.output);
 
-      // 如果节点失败，实例 → error
+      // If the node failed, instance → error
       if (result.status === "error") {
         instance.status = transfer(instance.status, "error");
         updateInstanceStatus(this.db, instanceId, "error");
@@ -386,12 +386,12 @@ export class MoventumEngine {
         return instance;
       }
 
-      // 更新当前节点（供断点恢复）
+      // Update current node (for checkpoint recovery)
       instance.currentNodeId = node.id;
       updateInstanceStatus(this.db, instanceId, "running", node.id);
     }
 
-    // 所有节点执行完毕 → success
+    // All nodes executed → success
     instance.status = transfer(instance.status, "success");
     updateInstanceStatus(this.db, instanceId, "success");
     this.report({ kind: "instance.terminal", instanceId, outcome: "success", ts: this.now() });
@@ -400,11 +400,11 @@ export class MoventumEngine {
   }
 
   /**
-   * 取消实例（协作式）。
+   * Cancel an instance (cooperative).
    *
-   * 立即把实例置为 canceled；正在执行的节点不会被中断（无半截副作用），
-   * run 循环在下一个节点边界检测到 canceled 后停止。
-   * new/running/waiting/unknown/crashed → canceled 均为合法迁移。
+   * Sets the instance to canceled immediately; the node currently executing is not interrupted (no half-applied
+   * side effects), and the run loop stops once it detects canceled at the next node boundary.
+   * new/running/waiting/unknown/crashed → canceled are all legal transitions.
    */
   async cancel(instanceId: string): Promise<WorkflowInstance> {
     const row = getInstance(this.db, instanceId);
@@ -433,9 +433,9 @@ export class MoventumEngine {
   }
 
   /**
-   * 恢复 waiting 实例（用户决议后调用）。
+   * Resume a waiting instance (called after the user resolves).
    *
-   * @param decision 用户决议（allow/deny）
+   * @param decision user decision (allow/deny)
    */
   async resume(instanceId: string, decision: "allow" | "deny"): Promise<WorkflowInstance> {
     const row = getInstance(this.db, instanceId);
@@ -457,14 +457,14 @@ export class MoventumEngine {
       throw new Error(`instance is not waiting (current: ${instance.status})`);
     }
 
-    // 更新审批记录
+    // Update the approval record
     const approval = getApproval(this.db, instanceId);
     if (approval) {
       run(this.db, "UPDATE approvals SET decision = ?, decided_by = ?, decided_at = datetime('now') WHERE id = ?", [decision, "user", approval.id]);
     }
 
     if (decision === "deny") {
-      // 拒绝 → canceled
+      // Denied → canceled
       instance.status = transfer("waiting", "canceled");
       updateInstanceStatus(this.db, instanceId, "canceled");
       this.report({ kind: "instance.resolved", instanceId, nodeId: instance.currentNodeId ?? "unknown", decision: "deny", ts: this.now() });
@@ -472,16 +472,16 @@ export class MoventumEngine {
       return instance;
     }
 
-    // 批准 → 恢复执行
+    // Approved → resume execution
     instance.status = transfer("waiting", "running");
     updateInstanceStatus(this.db, instanceId, "running");
     this.report({ kind: "instance.resolved", instanceId, nodeId: instance.currentNodeId ?? "unknown", decision: "allow", ts: this.now() });
 
-    // 从当前节点继续（跳过审批节点）
+    // Continue from the current node (skip the approval node)
     const def = this.defs.get(instance.workflowId);
     if (!def) throw new Error("definition not found");
 
-    // 找下一个节点（跳过当前审批节点）
+    // Find the next node (skip the current approval node)
     const sorted = topoSort(def.nodes, def.entryNodeId);
     const currentIdx = sorted.findIndex((n) => n.id === instance.currentNodeId);
     if (currentIdx >= 0 && currentIdx + 1 < sorted.length) {
@@ -493,9 +493,9 @@ export class MoventumEngine {
   }
 
   /**
-   * 从断点恢复（进程重启后调用）。
+   * Recover from checkpoints (called after a process restart).
    *
-   * 扫描 Barrel 中 status='running' 或 'crashed' 的实例，尝试恢复。
+   * Scans the Barrel for instances with status='running' or 'crashed' and attempts recovery.
    */
   async recover(instanceId: string): Promise<WorkflowInstance> {
     const row = getInstance(this.db, instanceId);

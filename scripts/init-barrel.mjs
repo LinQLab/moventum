@@ -1,10 +1,10 @@
 /**
- * Moventum Barrel — 建表脚本。
+ * Moventum Barrel — table creation script.
  *
- * 用法：node scripts/init-barrel.mjs
- * 幂等：重复执行不会重复建表（schema.sql 全部 IF NOT EXISTS）。
+ * Usage: node scripts/init-barrel.mjs
+ * Idempotent: rerunning never recreates tables (schema.sql is all IF NOT EXISTS).
  *
- * 数据目录由 MOVENTUM_DATA_DIR 控制，默认 ~/.moventum/storage/moventum.sqlite。
+ * The data directory is controlled by MOVENTUM_DATA_DIR, default ~/.moventum/storage/moventum.sqlite.
  */
 
 import { openDatabase } from "../src/barrel/sqlite.ts";

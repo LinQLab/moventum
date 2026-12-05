@@ -1,15 +1,15 @@
 /**
- * runtime.ts — 运行时装配：Barrel + 引擎 + 内置节点的标准组装。
+ * runtime.ts — runtime assembly: standard composition of Barrel + engine + built-in nodes.
  *
- * 独立成模块的原因：cli.ts 与 serve/server.ts 曾互相 import（server 要
- * createCliEngine，cli 要 startServe）形成循环依赖，动态 import 在环上
- * 死锁。装配逻辑不属于 CLI，也不属于 serve，两边共同从这里拿。
+ * Why a standalone module: cli.ts and serve/server.ts used to import each other (server needs
+ * createCliEngine, cli needs startServe), forming a dependency cycle where dynamic import
+ * deadlocked. Assembly belongs to neither CLI nor serve; both take it from here.
  */
 import type { initBarrel } from "./barrel/repository.ts";
 import { registerBuiltinHandlers } from "./nodes/index.ts";
 import { MoventumEngine } from "./escapement/engine.ts";
 
-/** 构建带内置节点的引擎（CLI / serve 场景统一入口）。 */
+/** Build an engine with built-in nodes (unified entry for CLI / serve). */
 export function createCliEngine(db: ReturnType<typeof initBarrel>): MoventumEngine {
   registerBuiltinHandlers();
   return new MoventumEngine(db);

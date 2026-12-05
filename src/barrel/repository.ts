@@ -1,8 +1,8 @@
 /**
- * Moventum Barrel — SQLite 持久层。
+ * Moventum Barrel — SQLite persistence layer.
  *
- * 复用 src/barrel/sqlite.ts 的 openDatabase（node:sqlite + WAL + MOVENTUM_DATA_DIR）。
- * 本模块负责执行 schema.sql 建表和提供 CRUD 接口。
+ * Reuses openDatabase from src/barrel/sqlite.ts (node:sqlite + WAL + MOVENTUM_DATA_DIR).
+ * This module executes schema.sql to create tables and provides CRUD interfaces.
  */
 
 import { readFileSync } from "node:fs";
@@ -14,7 +14,7 @@ type DB = ReturnType<typeof openDatabase>;
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-// ── 建表 ─────────────────────────────────────────────────
+// ── Schema ───────────────────────────────────────────────
 export function initBarrel(): DB {
   const db = openDatabase("moventum.sqlite");
   const schemaPath = join(__dirname, "schema.sql");
@@ -23,7 +23,7 @@ export function initBarrel(): DB {
   return db;
 }
 
-// ── 工作流定义 ───────────────────────────────────────────
+// ── Workflow definitions ─────────────────────────────────
 export function insertDefinition(
   db: DB,
   def: { id: string; name: string; description?: string; version?: string; definition: string },
@@ -40,12 +40,12 @@ export function getDefinition(db: DB, id: string) {
   return get(db, "SELECT * FROM workflow_definitions WHERE id = ?", [id]);
 }
 
-/** 列出定义（CLI run 幂等导入用 upsert，不必先查）。 */
+/** List definitions (CLI run uses idempotent upsert import, no pre-check needed). */
 export function listDefinitions(db: DB) {
   return all(db, "SELECT * FROM workflow_definitions ORDER BY created_at DESC");
 }
 
-/** 幂等导入定义：同 id 覆盖（CLI run 场景）。 */
+/** Idempotent definition import: same id overwrites (CLI run scenario). */
 export function upsertDefinition(
   db: DB,
   def: { id: string; name: string; description?: string; version?: string; definition: string },
@@ -64,7 +64,7 @@ export function upsertDefinition(
   );
 }
 
-// ── 工作流实例 ───────────────────────────────────────────
+// ── Workflow instances ───────────────────────────────────
 export function insertInstance(
   db: DB,
   instance: {
@@ -95,7 +95,7 @@ export function getInstance(db: DB, id: string) {
   return get(db, "SELECT * FROM workflow_instances WHERE id = ?", [id]);
 }
 
-/** 列出实例（CLI list：最新在前）。 */
+/** List instances (CLI list: newest first). */
 export function listInstances(db: DB, limit = 20) {
   return all(
     db,
@@ -104,7 +104,7 @@ export function listInstances(db: DB, limit = 20) {
   );
 }
 
-/** 列出实例并附 workflow 展示名（WebUI 网格用，只读 join 不经引擎）。 */
+/** List instances with workflow display name (WebUI grid, read-only join bypassing the engine). */
 export function listInstancesWithWorkflowName(db: DB, limit = 20) {
   return all(
     db,
@@ -117,10 +117,10 @@ export function listInstancesWithWorkflowName(db: DB, limit = 20) {
 }
 
 /**
- * 列出全部活跃实例（非终态）并附 workflow 展示名。
+ * List all active instances (non-terminal) with workflow display name.
  *
- * WebUI 仪表盘用：活跃实例（waiting/running 等）不允许被旧终态实例挤出视野，
- * 与 listInstancesWithWorkflowName（最近终态）在服务端合并去重。
+ * WebUI dashboard: active instances (waiting/running etc.) must never be pushed out of view by old
+ * terminal instances; merged and deduped server-side with listInstancesWithWorkflowName (recent terminal).
  */
 export function listActiveInstancesWithWorkflowName(db: DB, limit = 500) {
   return all(
@@ -140,7 +140,7 @@ export function updateInstanceStatus(
   status: string,
   currentNodeId?: string,
 ) {
-  // 终态落定：顺带盖 finished_at 时间戳（幂等，重写无害）
+  // Terminal settle: also stamps finished_at (idempotent, harmless to rewrite)
   const TERMINAL = new Set(["success", "error", "crashed", "canceled"]);
   if (TERMINAL.has(status)) {
     if (currentNodeId !== undefined) {
@@ -154,9 +154,9 @@ export function updateInstanceStatus(
     }
     return;
   }
-  // 非终态写入：不得复活已终态的实例（终态粘滞）。
-  // 例：协作取消把实例置 canceled 后，run 循环节点完成后的 running 回写必须被此守卫拦下，
-  // 否则取消会被覆盖、实例"复活"并跑到 success——违反状态机迁移表。
+  // Non-terminal writes: must never resurrect an already-terminal instance (terminal stickiness).
+  // Example: after cooperative cancel sets the instance to canceled, a running write-back from the
+  // run loop after a node completes must be blocked — otherwise the cancel is overwritten, the instance "revives" and runs to success, violating the state machine table.
   const GUARD = "status NOT IN ('success', 'error', 'canceled')";
   if (currentNodeId !== undefined) {
     run(db, `UPDATE workflow_instances SET status = ?, current_node_id = ? WHERE id = ? AND ${GUARD}`, [
@@ -169,7 +169,7 @@ export function updateInstanceStatus(
   }
 }
 
-// ── 节点执行（幂等）──────────────────────────────────────
+// ── Node executions (idempotent) ─────────────────────────
 export function insertNodeExecution(
   db: DB,
   exec: {
@@ -208,11 +208,11 @@ export function getNodeExecutions(db: DB, instanceId: string) {
   ]);
 }
 
-// ── 执行意图（write-ahead）：防重复副作用的核心 ──────────
-// 节点执行前先写 status='started' 意图记录（execId 稳定，同 attempt 复用同一条），
-// 完成后原地 UPDATE 为终态。崩溃恢复时：started 无终态 = 副作用结果未知。
+// ── Execution intent (write-ahead): core defense against duplicated side effects ──
+// Before executing a node, write a status='started' intent record (stable execId; same attempt reuses the same record),
+// then UPDATE it in place to a terminal status. At crash recovery: started without terminal = side-effect outcome unknown.
 
-/** 稳定执行 ID：同实例同节点同 attempt 永远同一条记录。 */
+/** Stable execution ID: same instance + node + attempt always maps to the same record. */
 export function nodeExecutionId(instanceId: string, nodeId: string, attempt: number): string {
   return `${instanceId}:${nodeId}:a${attempt}`;
 }
@@ -221,7 +221,7 @@ export function getNodeExecution(db: DB, id: string) {
   return get(db, "SELECT * FROM node_executions WHERE id = ?", [id]);
 }
 
-/** 写执行前意图（status='started'）。同 id 已存在则报 UNIQUE——由引擎决定复用或报错。 */
+/** Write pre-execution intent (status='started'). Existing id throws UNIQUE — engine decides reuse or error. */
 export function insertNodeIntent(
   db: DB,
   intent: {
@@ -248,7 +248,7 @@ export function insertNodeIntent(
   );
 }
 
-/** 意图落定：原地 UPDATE 为终态（success/error/skipped）。 */
+/** Intent settle: UPDATE in place to terminal status (success/error/skipped). */
 export function resolveNodeIntent(
   db: DB,
   id: string,
@@ -264,14 +264,14 @@ export function resolveNodeIntent(
   ]);
 }
 
-/** 未决意图：started 无终态 = 崩溃残留，副作用结果未知。 */
+/** Unresolved intent: started without terminal = crash residue, side-effect outcome unknown. */
 export function findUnresolvedIntents(db: DB, instanceId: string) {
   return all(db, "SELECT * FROM node_executions WHERE instance_id = ? AND status = 'started'", [
     instanceId,
   ]);
 }
 
-// ── 审批记录 ─────────────────────────────────────────────
+// ── Approval records ─────────────────────────────────────
 export function insertApproval(
   db: DB,
   approval: {
@@ -306,7 +306,7 @@ export function getApproval(db: DB, instanceId: string) {
   );
 }
 
-// ── 测试辅助 ─────────────────────────────────────────────
+// ── Test helpers ─────────────────────────────────────────
 export function clearAll(db: DB) {
   run(db, "DELETE FROM approvals");
   run(db, "DELETE FROM node_executions");

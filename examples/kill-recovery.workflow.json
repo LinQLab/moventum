@@ -1,12 +1,12 @@
 {
   "id": "kill-recovery",
-  "name": "杀进程恢复验收（长任务中途 kill，再 recover 续跑）",
+  "name": "Kill-recovery acceptance (kill a long task mid-run, then recover and resume)",
   "version": "1.0.0",
   "nodes": [
     {
       "id": "long-task",
       "type": "train.action.wait",
-      "name": "长任务（执行中杀掉进程）",
+      "name": "Long task (killed while executing)",
       "params": { "ms": 15000 },
       "idempotent": true,
       "next": ["write-proof"]
@@ -14,14 +14,14 @@
     {
       "id": "write-proof",
       "type": "train.action.writeFile",
-      "name": "写恢复证明",
+      "name": "Write recovery proof",
       "params": { "path": "KILL-RECOVERY-PROOF.md", "content": "# Recovered\n\nThis file was written after process kill + moventum recover.\n" },
       "next": ["done-log"]
     },
     {
       "id": "done-log",
       "type": "train.action.log",
-      "name": "完成日志",
+      "name": "Finish log",
       "params": { "message": "kill-recovery workflow completed after recovery" }
     }
   ],

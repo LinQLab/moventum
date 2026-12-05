@@ -1,5 +1,5 @@
 /**
- * Moventum Barrel — 建表 + CRUD + 幂等 测试。
+ * Moventum Barrel — schema + CRUD + idempotency tests.
  *
  * node tests/barrel-test.mjs
  */
@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { unlinkSync } from "node:fs";
 import { join } from "node:path";
 
-// 临时数据目录
+// Temporary data directory
 const tmpDir = join(process.cwd(), ".test-moventum-" + process.pid);
 process.env.MOVENTUM_DATA_DIR = tmpDir;
 
@@ -29,33 +29,33 @@ after(() => {
   try { unlinkSync(join(tmpDir, "storage/history.sqlite-shm")); } catch {}
 });
 
-describe("T1: Barrel 建表与 CRUD", () => {
-  test("四表存在", () => {
+describe("T1: Barrel schema and CRUD", () => {
+  test("four tables exist", () => {
     const tables = db.prepare(
       "SELECT name FROM sqlite_master WHERE type='table' AND (name LIKE '%workflow%' OR name LIKE '%node_execut%' OR name LIKE '%approval%')"
     ).all().map(r => r.name).sort();
     assert.deepEqual(tables, ["approvals", "node_executions", "workflow_definitions", "workflow_instances"]);
   });
 
-  test("插入并查询定义", () => {
+  test("insert and query a definition", () => {
     clearAll(db);
     insertDefinition(db, {
       id: "def-1",
-      name: "测试工作流",
-      description: "端到端测试",
+      name: "Test workflow",
+      description: "End-to-end test",
       version: "1.0.0",
-      definition: JSON.stringify({ id: "def-1", name: "测试工作流", nodes: [] }),
+      definition: JSON.stringify({ id: "def-1", name: "Test workflow", nodes: [] }),
     });
     const row = getDefinition(db, "def-1");
-    assert.equal(row.name, "测试工作流");
+    assert.equal(row.name, "Test workflow");
     assert.equal(row.version, "1.0.0");
   });
 
-  test("插入实例并更新状态", () => {
+  test("insert an instance and update status", () => {
     clearAll(db);
     insertDefinition(db, {
       id: "def-1",
-      name: "测试",
+      name: "Test",
       definition: "{}",
     });
     insertInstance(db, { id: "inst-1", workflow_id: "def-1" });
@@ -68,9 +68,9 @@ describe("T1: Barrel 建表与 CRUD", () => {
     assert.equal(inst.current_node_id, "node-a");
   });
 
-  test("节点执行幂等：同 attempt 拒绝", () => {
+  test("node execution idempotency: same attempt rejected", () => {
     clearAll(db);
-    insertDefinition(db, { id: "def-1", name: "测试", definition: "{}" });
+    insertDefinition(db, { id: "def-1", name: "Test", definition: "{}" });
     insertInstance(db, { id: "inst-1", workflow_id: "def-1" });
 
     insertNodeExecution(db, {
@@ -82,7 +82,7 @@ describe("T1: Barrel 建表与 CRUD", () => {
       attempt: 1,
     });
 
-    // 同 attempt 应该抛 UNIQUE 约束
+    // same attempt should throw the UNIQUE constraint
     assert.throws(() => {
       insertNodeExecution(db, {
         id: "exec-1-dup",
@@ -95,7 +95,7 @@ describe("T1: Barrel 建表与 CRUD", () => {
     }, /UNIQUE/);
   });
 
-  test("attempt 递增正常", () => {
+  test("attempt increment works", () => {
     insertNodeExecution(db, {
       id: "exec-2",
       instance_id: "inst-1",
@@ -110,14 +110,14 @@ describe("T1: Barrel 建表与 CRUD", () => {
     assert.equal(execs[1].attempt, 2);
   });
 
-  test("审批记录插入与查询", () => {
+  test("approval record insert and query", () => {
     insertApproval(db, {
       id: "appr-1",
       instance_id: "inst-1",
       node_id: "node-hitl",
       decision: "allow",
       decided_by: "user",
-      reason: "测试审批",
+      reason: "Test approval",
     });
     const appr = getApproval(db, "inst-1");
     assert.equal(appr.decision, "allow");

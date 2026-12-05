@@ -1,13 +1,13 @@
 /**
- * Moventum 幂等加固 — write-ahead intent 崩溃恢复测试（T-IDEM）。
+ * Moventum idempotency hardening — write-ahead intent crash recovery tests (T-IDEM).
  *
  * node tests/idempotency-test.mjs
  *
- * 场景：节点执行前写 started 意图，执行后原地 UPDATE 终态。
- * 模拟"handler 已产生副作用、意图未落定就崩溃"的残留：
- *   非幂等节点 → recover 置 INTENT_UNRESOLVED（不自动重跑）
- *   幂等节点（idempotent:true）→ recover 复用记录自动重跑 → success
- *   无残留的 crashed → 原断点续跑行为不变
+ * Scenario: a started intent is written before node execution, then UPDATEd in place to terminal.
+ * Simulates the residue of "handler already produced side effects, intent not settled when the crash hit":
+ *   non-idempotent node → recover sets INTENT_UNRESOLVED (no auto-rerun)
+ *   idempotent node (idempotent:true) → recover reuses the record and auto-reruns → success
+ *   crashed with no residue → original checkpoint-resume behavior unchanged
  */
 
 import { test, describe, before, after } from "node:test";
@@ -69,7 +69,7 @@ function setup(workflowId, nodes, entryId) {
   return { engine, instanceId };
 }
 
-/** 模拟崩溃残留：写 started 意图 + 实例置 crashed + current_node_id 指向该节点 */
+/** Simulate crash residue: write a started intent + set the instance crashed + point current_node_id at the node */
 function simulateCrashMidExecution(instanceId, nodeId, nodeType) {
   insertNodeIntent(db, {
     id: nodeExecutionId(instanceId, nodeId, 1),
@@ -83,29 +83,29 @@ function simulateCrashMidExecution(instanceId, nodeId, nodeType) {
     nodeId,
     instanceId,
   ]);
-  // 验证残留确实存在
+  // Verify the residue exists
   assert.equal(getNodeExecution(db, nodeExecutionId(instanceId, nodeId, 1)).status, "started");
 }
 
 describe("T-IDEM: write-ahead intent", () => {
-  test("正常执行：意图落定为终态（同一条记录，幂等键不漂移）", async () => {
+  test("normal execution: intent settles to terminal (same record, idempotency key never drifts)", async () => {
     const { engine, instanceId } = setup("idem-ok", [
-      { id: asTrainId("s1"), type: "train.action.toolStart", name: "步骤", params: {} },
+      { id: asTrainId("s1"), type: "train.action.toolStart", name: "Step", params: {} },
     ], "s1");
 
     await engine.run(instanceId);
 
     const execs = getNodeExecutions(db, instanceId);
-    assert.equal(execs.length, 1); // 一条记录
-    assert.equal(execs[0].status, "success"); // 原地落定
-    assert.equal(execs[0].id, nodeExecutionId(instanceId, "s1", 1)); // 稳定 ID
-    // 不存在 started 残留
+    assert.equal(execs.length, 1); // one record
+    assert.equal(execs[0].status, "success"); // settled in place
+    assert.equal(execs[0].id, nodeExecutionId(instanceId, "s1", 1)); // stable ID
+    // No started residue
     assert.equal(db.prepare("SELECT COUNT(*) c FROM node_executions WHERE status='started'").get().c, 0);
   });
 
-  test("非幂等节点 + 崩溃残留 → INTENT_UNRESOLVED（不自动重跑）", async () => {
+  test("non-idempotent node + crash residue → INTENT_UNRESOLVED (no auto-rerun)", async () => {
     const { engine, instanceId } = setup("idem-nonidem", [
-      { id: asTrainId("risky"), type: "train.action.toolStart", name: "危险动作", params: {} }, // 未声明 idempotent
+      { id: asTrainId("risky"), type: "train.action.toolStart", name: "Dangerous action", params: {} }, // no idempotent declared
     ], "risky");
 
     simulateCrashMidExecution(instanceId, "risky", "train.action.toolStart");
@@ -115,14 +115,14 @@ describe("T-IDEM: write-ahead intent", () => {
     assert.equal(result.error.code, "INTENT_UNRESOLVED");
     assert.ok(result.error.message.includes("idempotent"));
 
-    // 关键断言：handler 没有被再次执行——意图记录保持 started（副作用未重复）
+    // Key assertion: the handler did not run again — the intent record stays started (side effects not duplicated)
     const rec = getNodeExecution(db, nodeExecutionId(instanceId, "risky", 1));
     assert.equal(rec.status, "started");
   });
 
-  test("幂等节点（idempotent:true）+ 崩溃残留 → 自动重跑 → success", async () => {
+  test("idempotent node (idempotent:true) + crash residue → auto-rerun → success", async () => {
     const { engine, instanceId } = setup("idem-safe", [
-      { id: asTrainId("w"), type: "train.action.toolStart", name: "可重跑动作", params: {}, idempotent: true },
+      { id: asTrainId("w"), type: "train.action.toolStart", name: "Rerunnable action", params: {}, idempotent: true },
     ], "w");
 
     simulateCrashMidExecution(instanceId, "w", "train.action.toolStart");
@@ -130,19 +130,19 @@ describe("T-IDEM: write-ahead intent", () => {
     const result = await engine.recover(instanceId);
     assert.equal(result.status, "success");
 
-    // 复用同一条记录落定终态（不产生第二条）
+    // Reuse the same record to settle terminal (no second record created)
     const rec = getNodeExecution(db, nodeExecutionId(instanceId, "w", 1));
     assert.equal(rec.status, "success");
     assert.equal(getNodeExecutions(db, instanceId).length, 1);
   });
 
-  test("无残留的 crashed → 原断点续跑行为不变", async () => {
+  test("crashed with no residue → original checkpoint-resume behavior unchanged", async () => {
     const { engine, instanceId } = setup("idem-clean", [
-      { id: asTrainId("s1"), type: "train.action.toolStart", name: "步骤1", params: {}, next: [asTrainId("s2")] },
-      { id: asTrainId("s2"), type: "train.action.toolResult", name: "步骤2", params: {}, dependsOn: [asTrainId("s1")] },
+      { id: asTrainId("s1"), type: "train.action.toolStart", name: "Step 1", params: {}, next: [asTrainId("s2")] },
+      { id: asTrainId("s2"), type: "train.action.toolResult", name: "Step 2", params: {}, dependsOn: [asTrainId("s1")] },
     ], "s1");
 
-    // 崩溃在 s1 完成之后、s2 之前（无 intent 残留）
+    // Crash after s1 completed, before s2 (no intent residue)
     run(db, "UPDATE workflow_instances SET status = 'crashed', current_node_id = 's1' WHERE id = ?", [instanceId]);
 
     const result = await engine.recover(instanceId);
@@ -154,17 +154,17 @@ describe("T-IDEM: write-ahead intent", () => {
     assert.equal(execs[1].status, "success");
   });
 
-  test("终态保护：已 success 的实例再 run → 状态机拒绝（fail-closed）", async () => {
+  test("terminal protection: running an already-success instance → state machine refuses (fail-closed)", async () => {
     const { engine, instanceId } = setup("idem-skip", [
-      { id: asTrainId("done"), type: "train.action.toolStart", name: "已完成", params: {}, next: [asTrainId("next")] },
-      { id: asTrainId("next"), type: "train.action.toolResult", name: "下一节点", params: {}, dependsOn: [asTrainId("done")] },
+      { id: asTrainId("done"), type: "train.action.toolStart", name: "Already done", params: {}, next: [asTrainId("next")] },
+      { id: asTrainId("next"), type: "train.action.toolResult", name: "Next node", params: {}, dependsOn: [asTrainId("done")] },
     ], "done");
 
-    // 正常跑一遍
+    // Run through normally once
     await engine.run(instanceId);
     assert.equal(getNodeExecutions(db, instanceId).length, 2);
 
-    // 终态不可再执行（状态机 fail-closed；断点续跑走 recover 路径）
+    // Terminal cannot execute again (state machine fail-closed; checkpoint resume goes through the recover path)
     await assert.rejects(
       () => engine.run(instanceId),
       (err) => {
@@ -172,6 +172,6 @@ describe("T-IDEM: write-ahead intent", () => {
         return true;
       },
     );
-    assert.equal(getNodeExecutions(db, instanceId).length, 2); // 记录不变，无重复副作用
+    assert.equal(getNodeExecutions(db, instanceId).length, 2); // records unchanged, no duplicated side effects
   });
 });

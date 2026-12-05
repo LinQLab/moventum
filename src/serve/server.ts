@@ -1,15 +1,15 @@
 /**
- * Moventum WebUI — `moventum serve` 本地服务。
+ * Moventum WebUI — the `moventum serve` local server.
  *
- * 零依赖（node:http + 单文件 HTML），默认只绑 127.0.0.1（本地信任模型）。
+ * Zero dependencies (node:http + single-file HTML), binds 127.0.0.1 only by default (local trust model).
  *
- *   GET  /                            单文件 WebUI
- *   GET  /api/instances               实例列表
- *   GET  /api/instances/:id           实例详情 + 节点时间线 + 定义
+ *   GET  /                            Single-file WebUI
+ *   GET  /api/instances               Instance list
+ *   GET  /api/instances/:id           Instance details + node timeline + definition
  *   POST /api/instances/:id/approve   { decision: "allow" | "deny" }
- *   POST /api/instances/:id/recover   崩溃恢复
- *   POST /api/instances/:id/cancel    协作式取消（当前节点跑完即停）
- *   POST /api/run                     { workflow: <TrainDefinition> } 导入并执行
+ *   POST /api/instances/:id/recover   Crash recovery
+ *   POST /api/instances/:id/cancel    Cooperative cancel (stops after the current node finishes)
+ *   POST /api/run                     { workflow: <TrainDefinition> } import and execute
  */
 
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
@@ -67,7 +67,7 @@ export function startServe(options: ServeOptions = {}): Promise<ServeHandle> {
   const db = initBarrel();
   const engine = createCliEngine(db);
 
-  /** waiting 实例的审批原因（取当前节点 params.reason；无则 null） */
+  /** Approval reason for waiting instances (from the current node's params.reason; null otherwise) */
   function approvalReason(row: Record<string, unknown>): string | null {
     if (row.status !== "waiting" || !row.current_node_id) return null;
     const defRow = getDefinition(db, String(row.workflow_id));
@@ -117,7 +117,7 @@ export function startServe(options: ServeOptions = {}): Promise<ServeHandle> {
       }
 
       // ── GET /api/instances ────────────────────────
-      // 活跃实例（waiting/running 等）全量保留，不被旧终态挤出；终态取最近 50。
+      // Active instances (waiting/running etc.) are always kept in full, never pushed out by old terminal ones; terminal takes the most recent 50.
       if (req.method === "GET" && path === "/api/instances") {
         const byId = new Map<string, Record<string, unknown>>();
         for (const r of listActiveInstancesWithWorkflowName(db, 500)) {
@@ -184,7 +184,7 @@ export function startServe(options: ServeOptions = {}): Promise<ServeHandle> {
           return;
         }
 
-        // 协作式取消：立即置 canceled，正在跑的节点完成后 run 循环停止
+        // Cooperative cancel: set canceled immediately; the run loop stops once the in-flight node completes
         if (req.method === "POST" && action === "cancel") {
           const instance: WorkflowInstance = await engine.cancel(id);
           json(res, 200, { status: instance.status });
@@ -215,7 +215,7 @@ export function startServe(options: ServeOptions = {}): Promise<ServeHandle> {
           definition: JSON.stringify(def),
         });
         const instanceId = engine.createInstance(def.id, {});
-        // 后台执行：立即返回 instanceId，前端轮询看状态
+        // Background execution: returns the instanceId immediately; the frontend polls for status
         void engine.run(instanceId).catch((err: unknown) => {
           console.error(`[serve] instance ${instanceId} crashed:`, err);
         });
@@ -245,7 +245,7 @@ export function startServe(options: ServeOptions = {}): Promise<ServeHandle> {
   });
 }
 
-// 直接执行入口：node src/serve/server.ts [--port 7788]
+// Direct execution entry: node src/serve/server.ts [--port 7788]
 const isDirectRun =
   process.argv[1] && /server\.(ts|js)$/.test(process.argv[1].replace(/\\/g, "/"));
 if (isDirectRun) {

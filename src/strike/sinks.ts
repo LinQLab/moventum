@@ -1,16 +1,16 @@
 /**
- * Moventum Strike — 官方 sinks。
+ * Moventum Strike — official sinks.
  *
- *   fileSink   → JSONL 日志文件（进程内 MVP，一行一个事件，可回放）
- *   memorySink → 内存数组（测试/诊断）
- *   httpSink   → 预留接口形状（fleet-console 对接时实现，引擎零改动）
+ *   fileSink   → JSONL log file (in-process MVP, one event per line, replayable)
+ *   memorySink → in-memory array (tests/diagnostics)
+ *   httpSink   → reserved interface shape (implemented when fleet-console integration lands, zero engine changes)
  */
 
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { StrikeEvent, StrikeSink } from "./events.ts";
 
-// ── fileSink：JSONL 日志 ─────────────────────────────────
+// ── fileSink: JSONL log ──────────────────────────────────
 export function fileSink(filePath: string): StrikeSink {
   return {
     emit(event: StrikeEvent): void {
@@ -20,7 +20,7 @@ export function fileSink(filePath: string): StrikeSink {
   };
 }
 
-// ── memorySink：内存数组（测试/诊断用）───────────────────
+// ── memorySink: in-memory array (tests/diagnostics) ─────
 export function memorySink(): { events: StrikeEvent[]; sink: StrikeSink } {
   const events: StrikeEvent[] = [];
   return {
@@ -33,18 +33,18 @@ export function memorySink(): { events: StrikeEvent[]; sink: StrikeSink } {
   };
 }
 
-// ── httpSink 形状预留（fleet-console 对接时实现）─────────
+// ── httpSink shape reserved (implemented when fleet-console integration lands) ──
 export interface HttpSinkOptions {
-  /** fleet-console 接收端点（POST JSONL 或单事件） */
+  /** fleet-console receiver endpoint (POST JSONL or single event) */
   endpoint: string;
-  /** 请求头（如鉴权） */
+  /** Request headers (e.g. auth) */
   headers?: Record<string, string>;
 }
 
 /**
- * HTTP sink 骨架：当前版本抛"未实现"——reporter 会捕获并重试入队，
- * 所以接入前配置它不会炸引擎，只是事件滞留队列。
- * fleet-console 端点确定后补 fetch 实现（计划书 §七 开放问题）。
+ * HTTP sink skeleton: the current version throws "not implemented" — the reporter catches it and
+ * re-enqueues, so configuring it before integration does not crash the engine; events just sit in the queue.
+ * The fetch implementation lands once the fleet-console endpoint is decided (plan §7 open question).
  */
 export function httpSink(_options: HttpSinkOptions): StrikeSink {
   return {

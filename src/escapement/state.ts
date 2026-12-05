@@ -1,13 +1,13 @@
 /**
- * Moventum Escapement — 执行状态机（8 态迁移表）。
+ * Moventum Escapement — execution state machine (8-state transition table).
  *
- * 套 n8n execution-status.ts，细化 waiting 为 HITL 审批拦截。
- * 迁移表为唯一事实源，transfer 函数是唯一状态变更入口。
+ * Modeled on n8n execution-status.ts, with waiting refined into HITL approval interception.
+ * The transition table is the single source of truth; transfer() is the only state-change entry point.
  */
 
 import type { ExecutionStatus } from "../train/types.ts";
 
-// ── 合法迁移表 ───────────────────────────────────────────
+// ── Legal transition table ───────────────────────────────
 export const TRANSITIONS: Readonly<Record<ExecutionStatus, readonly ExecutionStatus[]>> = {
   new: ["running", "canceled"],
   running: ["waiting", "success", "error", "crashed", "canceled"],
@@ -15,21 +15,21 @@ export const TRANSITIONS: Readonly<Record<ExecutionStatus, readonly ExecutionSta
   success: [],
   error: [],
   canceled: [],
-  crashed: ["running", "error", "canceled"], // 恢复发现不可自动解决的残留（非幂等副作用未决）→ error
+  crashed: ["running", "error", "canceled"], // recovery found residue that cannot auto-resolve (non-idempotent side effect pending) → error
   unknown: ["running", "canceled"],
 };
 
-// ── 崩溃可恢复集合（参考 n8n CRASHABLE_EXECUTION_STATUSES）──
+// ── Crash-recoverable set (modeled on n8n CRASHABLE_EXECUTION_STATUSES) ──
 export const CRASHABLE: ReadonlySet<ExecutionStatus> = new Set<ExecutionStatus>(["new", "running", "unknown"]);
 
-// ── 终态集合 ─────────────────────────────────────────────
+// ── Terminal set ─────────────────────────────────────────
 export const TERMINAL: ReadonlySet<ExecutionStatus> = new Set<ExecutionStatus>(["success", "error", "canceled"]);
 
-// ── 等待哨兵（参考 n8n constants.ts）──────────────────────
+// ── Waiting sentinel (modeled on n8n constants.ts) ──────
 export const WAIT_INDEFINITELY = "3000-01-01";
 export const MAX_IN_PROCESS_WAIT_MS = 65_000;
 
-// ── 迁移异常 ─────────────────────────────────────────────
+// ── Transition error ─────────────────────────────────────
 export class TransferError extends Error {
   from: ExecutionStatus;
   to: ExecutionStatus;
@@ -44,7 +44,7 @@ export class TransferError extends Error {
   }
 }
 
-// ── 唯一状态变更入口 ─────────────────────────────────────
+// ── Single state-change entry point ──────────────────────
 export function transfer(from: ExecutionStatus, to: ExecutionStatus): ExecutionStatus {
   const allowed = TRANSITIONS[from];
   if (!allowed.includes(to)) {
@@ -53,7 +53,7 @@ export function transfer(from: ExecutionStatus, to: ExecutionStatus): ExecutionS
   return to;
 }
 
-// ── 辅助查询 ─────────────────────────────────────────────
+// ── Helper queries ───────────────────────────────────────
 export function canTransfer(from: ExecutionStatus, to: ExecutionStatus): boolean {
   return TRANSITIONS[from].includes(to);
 }

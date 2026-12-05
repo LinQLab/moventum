@@ -1,23 +1,23 @@
 /**
- * Moventum Regulator — nornpass 官方 provider（注入式，零依赖）。
+ * Moventum Regulator — official nornpass provider (injectable, zero dependencies).
  *
- * 不 import nornpass 包：组合层/宿主负责加载 runner 模块（动态 import），
- * 把它传给 createNornpassGate()。Moventum 只做结果映射 + 防御性收窄。
+ * Does not import the nornpass package: the portfolio/host layer loads the runner module (dynamic
+ * import) and passes it to createNornpassGate(). Moventum only maps results + defensive narrowing.
  *
- * 用法（组合层）：
- *   const mod = await import("../nornpass/packages/runner/index.js"); // 组合层路径
+ * Usage (portfolio layer):
+ *   const mod = await import("../nornpass/packages/runner/index.js"); // portfolio-layer path
  *   const gate = createNornpassGate(mod);
  *   const engine = new MoventumEngine(db, { gate: failClosedGate(gate) });
  *
- * 结果映射（防御式收窄，字段缺失一律按 block 处理）：
+ * Result mapping (defensive narrowing; missing fields are always treated as block):
  *   RunResult.verdict === "pass"        → passed: true
- *   RunResult.verdict === "block"       → passed: false + findings 映射
- *   其他/缺失                            → passed: false + NORNPASS_MALFORMED
+ *   RunResult.verdict === "block"       → passed: false + mapped findings
+ *   anything else / missing             → passed: false + NORNPASS_MALFORMED
  */
 
 import type { GateProvider, GateInput, GateResult, GateFinding } from "../gate.ts";
 
-/** nornpass runner 的最小契约（结构化类型，不做硬依赖） */
+/** Minimal contract of the nornpass runner (structural type, no hard dependency) */
 export interface NornpassRunnerModule {
   run(input: { task: string; scenario: unknown }): Promise<unknown>;
 }
@@ -35,7 +35,7 @@ export function createNornpassGate(mod: NornpassRunnerModule): GateProvider {
     name: "nornpass",
 
     async check(input: GateInput): Promise<GateResult> {
-      // 场景域：组合级约定 dogfood-mistcode（验收包非基座）
+      // Scenario domain: portfolio-level convention dogfood-mistcode (acceptance suite, not the base product)
       const raw = (await mod.run({
         task: input.action,
         scenario: { domain: "dogfood-mistcode", phase: input.phase, ...input.payload },
@@ -69,13 +69,13 @@ function mapRunResult(raw: RawRunResult, input: GateInput): GateResult {
     };
   }
 
-  // verdict 缺失/未知 → 防御性 block（fail-closed）
+  // verdict missing/unknown → defensive block (fail-closed)
   return {
     passed: false,
     findings: [
       {
         rule: "NORNPASS_MALFORMED",
-        message: `nornpass 返回无法识别的 verdict: ${String(raw?.verdict)}（action: ${input.action}）`,
+        message: `nornpass returned an unrecognized verdict: ${String(raw?.verdict)} (action: ${input.action})`,
       },
     ],
     provider: "nornpass",
@@ -90,11 +90,11 @@ function mapFindings(raw: RawRunResult, input: GateInput): GateFinding[] {
     .filter((f): f is GateFinding => f !== null);
 
   if (mapped.length === 0) {
-    // block 但没有可读 finding → 给出可定位的占位
+    // block without a readable finding → emit a locatable placeholder
     return [
       {
         rule: "NORNPASS_BLOCK",
-        message: `nornpass 拦截（action: ${input.action}），未返回结构化 finding`,
+        message: `nornpass blocked (action: ${input.action}) but returned no structured finding`,
       },
     ];
   }

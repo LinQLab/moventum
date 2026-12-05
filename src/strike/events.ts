@@ -1,18 +1,18 @@
 /**
- * Moventum Strike — 报时事件契约（discriminated union）。
+ * Moventum Strike — reporting event contract (discriminated union).
  *
- * StrikeEvent 是工作流实例对外的可观测事件（"整点报时"），
- * 是 fleet-console / 任何监控面板的消费契约。四类实例级事件：
+ * StrikeEvent is the externally observable event stream of a workflow instance (the "hourly chime"),
+ * the consumption contract for fleet-console / any monitoring dashboard. Four instance-level events:
  *
- *   instance.started   → 实例开始执行
- *   instance.waiting   → HITL 审批拦截（等待外部决定）
- *   instance.resolved  → 审批决议（allow/deny）
- *   instance.terminal  → 终态（success/error/canceled）
+ *   instance.started   → instance started executing
+ *   instance.waiting   → HITL approval interception (waiting on an external decision)
+ *   instance.resolved  → approval resolved (allow/deny)
+ *   instance.terminal  → terminal state (success/error/canceled)
  *
- * 设计纪律：
- *   - 只发实例级事件（报时不逐秒报）；节点级细节走 Barrel 查询
- *   - 全部字段只增不改（向前兼容，新字段可选）
- *   - ts 为 ISO 8601 字符串
+ * Design discipline:
+ *   - Instance-level events only (the chime does not tick per second); node-level detail goes through Barrel queries
+ *   - Fields are append-only (forward compatible, new fields optional)
+ *   - ts is an ISO 8601 string
  */
 
 export type StrikeOutcome = "success" | "error" | "canceled";
@@ -25,12 +25,12 @@ export type StrikeEvent =
 
 export type StrikeEventKind = StrikeEvent["kind"];
 
-/** sink 契约：emit 允许返回 void 或 Promise；失败由 reporter 捕获重试，不外泄 */
+/** Sink contract: emit may return void or a Promise; failures are caught and retried by the reporter, never leaked */
 export interface StrikeSink {
   emit(event: StrikeEvent): Promise<void> | void;
 }
 
-/** 引擎侧持有的最小发射器（同步入队，永不抛错） */
+/** Minimal emitter held engine-side (synchronous enqueue, never throws) */
 export interface StrikeEmitter {
   emit(event: StrikeEvent): void;
 }

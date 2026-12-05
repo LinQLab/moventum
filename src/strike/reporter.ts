@@ -1,31 +1,31 @@
 /**
- * Moventum Strike — 上报器（独立队列，上报失败永不阻塞引擎）。
+ * Moventum Strike — reporter (independent queue; reporting failures never block the engine).
  *
- * 纪律（计划书 §4.6）：
- *   - emit() 同步入队，永不抛错、永不 await——引擎调用零风险；
- *   - flush() 异步推 sink：失败 → 事件塞回队头，下次 flush 重试；
- *   - 周期 flush 默认 5s（start/stop 由宿主控制，如 Electron 生命周期）。
+ * Discipline (plan §4.6):
+ *   - emit() enqueues synchronously, never throws, never awaited — zero risk for engine callers;
+ *   - flush() pushes to the sink asynchronously: on failure → events go back to the queue head, retried on the next flush;
+ *   - periodic flush defaults to 5s (start/stop controlled by the host, e.g. Electron lifecycle).
  *
- * 用法：
+ * Usage:
  *   const reporter = new StrikeReporter(memorySink().sink);
- *   reporter.start();                       // 周期 flush（可选）
- *   reporter.emit({ kind: "instance.started", ... });  // 引擎/宿主随时发射
- *   await reporter.stop();                  // 停止前最后一次 flush
+ *   reporter.start();                       // periodic flush (optional)
+ *   reporter.emit({ kind: "instance.started", ... });  // engine/host emit at any time
+ *   await reporter.stop();                  // one last flush before stopping
  */
 
 import type { StrikeEvent, StrikeSink, StrikeEmitter } from "./events.ts";
 
 export interface StrikeReporterOptions {
-  /** 周期 flush 间隔（ms），默认 5000；0 = 不自动 flush（仅手动） */
+  /** Periodic flush interval (ms), default 5000; 0 = no automatic flush (manual only) */
   flushIntervalMs?: number;
-  /** 队列上限，超出丢弃最旧事件（防内存膨胀），默认 10000 */
+  /** Queue cap; oldest events dropped beyond it (prevents memory bloat), default 10000 */
   maxQueue?: number;
 }
 
 export class StrikeReporter implements StrikeEmitter {
   private queue: StrikeEvent[] = [];
   private timer: ReturnType<typeof setInterval> | null = null;
-  /** 诊断：累计成功上报数 / 累计丢弃数 */
+  /** Diagnostics: cumulative delivered count / cumulative dropped count */
   private flushedCount = 0;
   private droppedCount = 0;
   private readonly sink: StrikeSink;
@@ -39,18 +39,18 @@ export class StrikeReporter implements StrikeEmitter {
     this.maxQueue = options.maxQueue ?? 10000;
   }
 
-  /** 同步入队：永不抛错、永不 await（引擎调用零风险）。 */
+  /** Synchronous enqueue: never throws, never awaited (zero risk for engine callers). */
   emit(event: StrikeEvent): void {
     this.queue.push(event);
     if (this.queue.length > this.maxQueue) {
-      this.queue.shift(); // 丢最旧
+      this.queue.shift(); // drop the oldest
       this.droppedCount += 1;
     }
   }
 
   /**
-   * 把队列整体推给 sink。
-   * sink 失败 → 未推事件塞回队头（保持顺序），下次 flush 重试；永不抛错。
+   * Push the whole queue to the sink.
+   * Sink failure → undelivered events go back to the queue head (order preserved), retried on the next flush; never throws.
    */
   async flush(): Promise<void> {
     if (this.flushing || this.queue.length === 0) return;
@@ -65,24 +65,24 @@ export class StrikeReporter implements StrikeEmitter {
         pushed += 1;
       }
     } catch {
-      // 失败：未推的（含当前失败这条）塞回队头，下次重试
+      // Failure: undelivered events (including the one that just failed) go back to the queue head, retried next time
       this.queue = batch.slice(pushed).concat(this.queue);
     } finally {
       this.flushing = false;
     }
   }
 
-  /** 启动周期 flush。 */
+  /** Start periodic flush. */
   start(): void {
     if (this.timer || this.flushIntervalMs <= 0) return;
     this.timer = setInterval(() => {
       void this.flush();
     }, this.flushIntervalMs);
-    // 不阻塞进程退出
+    // Do not block process exit
     if (typeof this.timer.unref === "function") this.timer.unref();
   }
 
-  /** 停止周期 flush 并做最后一次 flush。 */
+  /** Stop periodic flush and perform one last flush. */
   async stop(): Promise<void> {
     if (this.timer) {
       clearInterval(this.timer);
@@ -91,7 +91,7 @@ export class StrikeReporter implements StrikeEmitter {
     await this.flush();
   }
 
-  /** 诊断快照。 */
+  /** Diagnostics snapshot. */
   stats(): { queued: number; flushed: number; dropped: number } {
     return { queued: this.queue.length, flushed: this.flushedCount, dropped: this.droppedCount };
   }

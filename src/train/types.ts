@@ -1,32 +1,32 @@
 /**
- * Moventum Train — 工作流定义 DSL（TS 声明式）。
+ * Moventum Train — workflow definition DSL (declarative TS).
  *
- * 节点类型枚举沿用 dewpoint.mjs 真实事件语义（src/state/types.ts AgentEventType），
- * 不自造 toolCall 名。校验器在 validate.ts 内建，零外部依赖。
+ * Node type enums follow the real dewpoint.mjs event semantics (AgentEventType in src/state/types.ts);
+ * no invented toolCall names. The validator lives in validate.ts, zero external dependencies.
  */
 
-// ── 品牌 ID ──────────────────────────────────────────────
+// ── Brand IDs ────────────────────────────────────────────
 export type TrainId = string & { readonly __brand: "TrainId" };
 
 export function asTrainId(id: string): TrainId {
   return id as TrainId;
 }
 
-// ── 节点类型枚举 ─────────────────────────────────────────
+// ── Node type enums ──────────────────────────────────────
 export type MoventumNodeType =
   | "train.trigger.agentRun" // run_start
-  | "train.action.toolStart" // tool_start（name/args/risk）
-  | "train.action.toolResult" // tool_result（ok/output/callId）
-  | "train.action.readFile" // 通用：读文件（内置节点包）
-  | "train.action.writeFile" // 通用：写文件（内置节点包；默认门禁覆盖）
-  | "train.action.runShell" // 通用：跑 shell 命令（内置节点包）
-  | "train.action.log" // 通用：打日志（内置节点包）
+  | "train.action.toolStart" // tool_start (name/args/risk)
+  | "train.action.toolResult" // tool_result (ok/output/callId)
+  | "train.action.readFile" // general: read a file (built-in node pack)
+  | "train.action.writeFile" // general: write a file (built-in node pack; covered by default gate)
+  | "train.action.runShell" // general: run a shell command (built-in node pack)
+  | "train.action.log" // general: log a line (built-in node pack)
   | "train.approval.hitl" // approval_required → waiting
-  | "train.action.wait" // 控制：固定时长或外部唤醒
-  | "train.control.branch" // 条件分支
-  | "train.output.trace"; // 写入执行 trace
+  | "train.action.wait" // control: fixed duration or external wake-up
+  | "train.control.branch" // conditional branch
+  | "train.output.trace"; // write to the execution trace
 
-// ── 节点定义 ─────────────────────────────────────────────
+// ── Node definition ──────────────────────────────────────
 export interface TrainNode {
   id: TrainId;
   type: MoventumNodeType;
@@ -36,9 +36,9 @@ export interface TrainNode {
   dependsOn?: TrainId[];
   retry?: RetryPolicy;
   /**
-   * 幂等声明（崩溃恢复用）：true = 副作用可安全重跑（readFile/writeFile/log）；
-   * 缺省视为非幂等（runShell 等）——崩溃后若发现"意图已记录、结果未知"，
-   * 非幂等节点不会自动重跑，实例置 INTENT_UNRESOLVED 等人工确认。
+   * Idempotency declaration (for crash recovery): true = side effects are safe to rerun (readFile/writeFile/log);
+   * absent means non-idempotent (runShell etc.) — after a crash, if the record shows "intent written, outcome
+   * unknown", non-idempotent nodes are never auto-rerun; the instance is set to INTENT_UNRESOLVED for manual confirmation.
    */
   idempotent?: boolean;
 }
@@ -50,7 +50,7 @@ export interface RetryPolicy {
   retryOn: string[];
 }
 
-// ── 顶层定义 ─────────────────────────────────────────────
+// ── Top-level definition ─────────────────────────────────
 export interface TrainDefinition {
   id: string;
   name: string;
@@ -66,7 +66,7 @@ export interface TrainSettings {
   nornpassGate: boolean;
 }
 
-// ── 执行实例 ─────────────────────────────────────────────
+// ── Execution instance ───────────────────────────────────
 export type ExecutionStatus = "new" | "running" | "waiting" | "success" | "error" | "crashed" | "canceled" | "unknown";
 
 export interface WorkflowInstance {
@@ -90,7 +90,7 @@ export interface WorkflowError {
   retryable: boolean;
 }
 
-// ── 节点执行结果 ─────────────────────────────────────────
+// ── Node execution result ────────────────────────────────
 export interface NodeExecutionResult {
   nodeId: string;
   status: "success" | "error" | "skipped";
@@ -99,7 +99,7 @@ export interface NodeExecutionResult {
   timestamp: string;
 }
 
-// ── 审批记录 ─────────────────────────────────────────────
+// ── Approval records ─────────────────────────────────────
 export interface ApprovalRecord {
   nodeId: string;
   decision: "allow" | "deny" | "pending";

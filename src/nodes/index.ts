@@ -1,16 +1,16 @@
 /**
- * Moventum 内置节点包 — 开箱即用的通用动作。
+ * Moventum built-in node pack — general-purpose actions that work out of the box.
  *
- * 设计：纯 Node 实现，零依赖；动作失败 = handler 抛错（引擎统一捕获
- * 置为节点 error）。宿主可全部替换：不调用 registerBuiltinHandlers()
- * 就不会注册任何一个。
+ * Design: pure Node, zero dependencies; action failure = handler throws (the engine catches and
+ * marks the node as error). Hosts can replace everything: if registerBuiltinHandlers() is not
+ * called, none of them get registered.
  *
  *   readFile  { path }                          → { content, size }
- *   writeFile { path, content }                 → { path, bytes }   ※默认门禁覆盖
+ *   writeFile { path, content }                 → { path, bytes }   (* covered by default gate)
  *   runShell  { command, cwd?, timeoutMs? }     → { stdout, stderr, exitCode }
- *               非零退出 = 节点失败
- *   wait      { ms } (上限 5 分钟防呆)           → { waitedMs }
- *   log       { message }                       → stderr 打印
+ *               non-zero exit = node failure
+ *   wait      { ms } (capped at 5 minutes)        → { waitedMs }
+ *   log       { message }                       → prints to stderr
  */
 
 import { readFileSync, writeFileSync } from "node:fs";
@@ -73,7 +73,7 @@ const runShellHandler: NodeHandler = async (node) => {
     exitCode = typeof e.code === "number" ? e.code : 1;
   }
 
-  // 非零退出 = 节点失败（引擎捕获后置实例 error）
+  // Non-zero exit = node failure (engine catches and marks the instance error)
   if (exitCode !== 0) {
     throw new Error(`runShell exited ${exitCode}: ${stderr.slice(0, 500) || command}`);
   }
@@ -115,10 +115,10 @@ const logHandler: NodeHandler = async (node) => {
   };
 };
 
-/** 是否已注册（幂等保护） */
+/** Whether already registered (idempotence guard) */
 let registered = false;
 
-/** 注册全部内置节点（幂等；宿主不调用则一个都不注册）。 */
+/** Register all built-in nodes (idempotent; hosts that never call this register none). */
 export function registerBuiltinHandlers(): void {
   if (registered) return;
   registerHandler("train.action.readFile", readFileHandler);

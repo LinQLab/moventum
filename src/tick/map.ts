@@ -1,41 +1,41 @@
 /**
- * Moventum Tick — 宿主事件映射器。
+ * Moventum Tick — host event mapper.
  *
- * HostEvent 是 dewpoint.mjs AgentEvent 的最小信封契约（Moventum 只消费这些字段，
- * 不 import 宿主类型——agent 无关）。映射规则对齐真实事件名：
+ * HostEvent is the minimal envelope contract for dewpoint.mjs AgentEvents (Moventum only consumes
+ * these fields and never imports host types — agent-agnostic). Mapping rules align with real event names:
  *
- *   核心映射（有动作）：
+ *   Core mappings (with actions):
  *     run_start         → node(trigger, success)
- *     tool_start        → node(tool, started)          nodeId 由 callId 派生
- *     tool_result       → node(tool, success|error)    按 ok 字段
+ *     tool_start        → node(tool, started)          nodeId derived from callId
+ *     tool_result       → node(tool, success|error)    based on the ok field
  *     diff              → node(writeFile, success)
- *     git_summary       → node(writeFile, success)     增删行数汇总
- *     approval_required → waiting                      进入 HITL 拦截
+ *     git_summary       → node(writeFile, success)     added/removed line summary
+ *     approval_required → waiting                      enters HITL interception
  *     approval_resolved → resolved                     allow/deny
  *     error             → node(tool, error)
  *     aborted           → instance(canceled)
  *     done              → instance(success)
  *
- *   静默透传（记录但不断言，可扩展）：text_delta / dry_run / checkpoint /
+ *   Silent passthrough (recorded but never asserted, extensible): text_delta / dry_run / checkpoint /
  *   rollback / context_compact / hook_result / verify_result / git_preflight /
  *   isolation_* / plan_steps / step_update / loop_break / usage → []
  *
- *   未知事件 → []（fail-open：记录分支存在，不抛错，向前兼容）
+ *   Unknown events → [] (fail-open: the branch is recorded, no throw, forward compatible)
  *
- * nodeId 派生规则（稳定性契约）：
- *   - tool_start 与 tool_result 靠同一 callId 配对（tick-tool-<callId>）；
- *   - approval_required 与 approval_resolved 靠同一 callId 配对
- *     （tick-approval-<callId>）；resolved 缺 callId 时回退 tick-approval-latest，
- *     宿主应尽量保证配对字段一致。
+ * nodeId derivation rules (stability contract):
+ *   - tool_start and tool_result pair via the same callId (tick-tool-<callId>);
+ *   - approval_required and approval_resolved pair via the same callId
+ *     (tick-approval-<callId>); when resolved lacks a callId it falls back to tick-approval-latest —
+ *     hosts should keep pairing fields consistent wherever possible.
  */
 
 import type { TickEvent } from "./events.ts";
 
-// ── 宿主事件最小信封 ─────────────────────────────────────
+// ── Host event minimal envelope ──────────────────────────
 export interface HostEvent {
-  /** dewpoint AgentEventType 字符串 */
+  /** dewpoint AgentEventType string */
   type: string;
-  /** SSE id: 行，Last-Event-ID 补帧依据 */
+  /** SSE id: line; basis for Last-Event-ID gap fill */
   seq?: number;
   callId?: string;
   name?: string;
@@ -51,7 +51,7 @@ export interface HostEvent {
   totalDeletions?: number;
 }
 
-// ── nodeId 派生 ──────────────────────────────────────────
+// ── nodeId derivation ────────────────────────────────────
 const TRIGGER_NODE_ID = "tick-trigger";
 const GIT_SUMMARY_NODE_ID = "tick-git-summary";
 const APPROVAL_FALLBACK_ID = "tick-approval-latest";
@@ -64,7 +64,7 @@ function approvalNodeId(callId?: string): string {
   return callId ? `tick-approval-${callId}` : APPROVAL_FALLBACK_ID;
 }
 
-// ── 映射器（纯函数，一个宿主事件 → 零到多个 TickEvent）──
+// ── Mapper (pure function; one host event → zero to many TickEvents) ──
 export function mapHostEvent(event: HostEvent): TickEvent[] {
   switch (event.type) {
     case "run_start":
@@ -131,7 +131,7 @@ export function mapHostEvent(event: HostEvent): TickEvent[] {
         {
           kind: "waiting",
           nodeId: approvalNodeId(event.callId),
-          reason: (event.args?.reason as string) ?? event.reason ?? "HITL 审批请求",
+          reason: (event.args?.reason as string) ?? event.reason ?? "HITL approval request",
         },
       ];
 
@@ -162,12 +162,12 @@ export function mapHostEvent(event: HostEvent): TickEvent[] {
       return [{ kind: "instance", status: "success" }];
 
     default:
-      // 静默透传：未知/非核心事件记录但不断言（向前兼容）
+      // Silent passthrough: unknown/non-core events are recorded but never asserted (forward compatible)
       return [];
   }
 }
 
-// ── 事件分类辅助（供测试与宿主诊断）─────────────────────
+// ── Event classification helpers (for tests and host diagnostics) ──
 export const CORE_EVENT_TYPES = [
   "run_start",
   "tool_start",

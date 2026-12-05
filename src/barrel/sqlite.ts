@@ -1,11 +1,11 @@
 /**
- * SQLite 驱动 — 单一事实来源（从 MistCode server/storage/sqlite.mjs 移植）。
+ * SQLite driver — single source of truth (self-contained port; zero native dependencies).
  *
- * 为什么用 node:sqlite：
- *   内置 SQLite 绑定，零原生依赖、零 ABI 问题。JS API 仍标 Experimental
- *   （启动日志有一条 ExperimentalWarning，不是错误）。
+ * Why node:sqlite:
+ *   Built-in SQLite bindings, zero native dependencies, zero ABI issues. The JS API is still
+ *   marked Experimental (one ExperimentalWarning at startup — not an error).
  *
- * 数据目录：测试用 MOVENTUM_DATA_DIR 隔离，正式版落 ~/.moventum/storage。
+ * Data directory: tests isolate via MOVENTUM_DATA_DIR; production falls back to ~/.moventum/storage.
  */
 
 import { mkdirSync } from "node:fs";
@@ -13,7 +13,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-/** 存储根目录：测试用 MOVENTUM_DATA_DIR 隔离，正式版落 ~/.moventum/storage。 */
+/** Storage root: tests isolate via MOVENTUM_DATA_DIR; production falls back to ~/.moventum/storage. */
 export function storageDir() {
   const raw = process.env.MOVENTUM_DATA_DIR || "";
   const base = raw && isAbsolute(raw) ? resolve(raw) : join(homedir(), ".moventum");
@@ -27,7 +27,7 @@ export function openDatabase(filename: string, { directory = storageDir() } = {}
   return db;
 }
 
-/** 参数化执行助手：只接受白名单 SQL，值一律走 params。 */
+/** Parameterized execution helper: accepts whitelisted SQL only, values always go through params. */
 export function run(db: DatabaseSync, sql: string, params: any[] = []) {
   return db.prepare(sql).run(...params);
 }
