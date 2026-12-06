@@ -1,0 +1,48 @@
+{
+  "id": "daily-backup",
+  "name": "Daily backup (template)",
+  "version": "1.0.0",
+  "nodes": [
+    {
+      "id": "prepare",
+      "type": "train.action.runShell",
+      "name": "Create backup folder",
+      "params": {
+        "command": "powershell -NoProfile -Command \"New-Item -ItemType Directory -Force -Path 'C:/backups/moventum-demo' | Out-Null; Write-Output 'backup dir ready'\"",
+        "timeoutMs": 15000
+      },
+      "next": ["copy"]
+    },
+    {
+      "id": "copy",
+      "type": "train.action.runShell",
+      "name": "Copy files to backup",
+      "params": {
+        "command": "robocopy \"C:/Users/Myprogram/Documents/demo-project\" \"C:/backups/moventum-demo\" /E /NFL /NDL /NJH & echo done",
+        "timeoutMs": 120000
+      },
+      "next": ["verify"]
+    },
+    {
+      "id": "verify",
+      "type": "train.action.readFile",
+      "name": "Verify backup readable",
+      "params": {
+        "path": "C:/backups/moventum-demo"
+      },
+      "idempotent": true,
+      "next": ["record"]
+    },
+    {
+      "id": "record",
+      "type": "train.action.log",
+      "name": "Record backup result",
+      "params": {
+        "message": "daily backup finished - see node outputs above"
+      },
+      "idempotent": true
+    }
+  ],
+  "entryNodeId": "prepare",
+  "settings": { "allowAutoApprove": false, "persistTrace": true, "nornpassGate": false }
+}

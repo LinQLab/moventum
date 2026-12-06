@@ -13,6 +13,7 @@
  *   7. POST /api/validate → structured validation, no side effects
  *   8. POST /api/instances/:id/retry → fork failed instance, inherit nodes, resume
  *   9. GET /api/events → global audit trail (merged, newest first)
+ *  10. GET /api/templates → scenario template library (bundled JSON + doc summaries)
  */
 
 import { test, describe, before, after } from "node:test";
@@ -408,6 +409,29 @@ describe("moventum serve", () => {
     // Nonsense limit fails closed to the default instead of throwing
     const weird = await (await fetch(`${base()}/api/events?limit=99999`)).json();
     assert.ok(weird.events.length <= 500);
+  });
+
+  test("GET /api/templates serves the scenario template library with doc summaries", async () => {
+    const res = await fetch(`${base()}/api/templates`);
+    assert.equal(res.status, 200);
+    const { templates } = await res.json();
+    assert.ok(Array.isArray(templates) && templates.length >= 3, "at least the three bundled templates");
+    const ids = templates.map((t) => t.id);
+    for (const expected of ["daily-backup", "safe-cleanup", "release-gate"]) {
+      assert.ok(ids.includes(expected), `template ${expected} present`);
+    }
+    const cleanup = templates.find((t) => t.id === "safe-cleanup");
+    assert.ok(cleanup.summary.length > 20, "summary extracted from the sibling .md");
+    assert.equal(cleanup.workflow.nodes[1].type, "train.approval.hitl", "workflow body is included");
+    // every bundled template must pass the same validation /api/run enforces
+    for (const t of templates) {
+      const v = await fetch(`${base()}/api/validate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workflow: t.workflow }),
+      });
+      assert.equal((await v.json()).valid, true, `template ${t.id} validates`);
+    }
   });
 
   test("GET /vendor/* serves vendored CodeMirror assets", async () => {

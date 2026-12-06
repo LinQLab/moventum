@@ -316,6 +316,7 @@
     <div class="editor-actions">
       <button id="btn-run" class="primary">&#9654; Run</button>
       <select id="def-recent" aria-label="Load a recent definition"><option value="">load recent definition&#8230;</option></select>
+      <select id="tpl-select" aria-label="Load a scenario template"><option value="">load template&#8230;</option></select>
       <button id="btn-example-approval">Load example: approval</button>
       <button id="btn-example-log">Load example: hello</button>
       <button id="btn-cancel-edit" class="ghost">Back to list</button>
@@ -865,6 +866,30 @@ $("def-recent").onchange = function () {
   this.value = "";
 };
 
+/* scenario template library: bundled, ready-to-edit workflows with doc summaries */
+function loadTemplates() {
+  fetch("/api/templates").then(function (r) { return r.json(); }).then(function (d) {
+    var sel = $("tpl-select");
+    var tpls = d.templates || [];
+    var opts = '<option value="">load template&#8230;</option>';
+    tpls.forEach(function (t, i) {
+      opts += '<option value="' + i + '">' + esc(t.name || t.id) + "</option>";
+    });
+    sel.innerHTML = opts;
+  }).catch(function () { /* template list is best-effort */ });
+}
+$("tpl-select").onchange = function () {
+  var i = this.value;
+  if (i === "") return;
+  fetch("/api/templates").then(function (r) { return r.json(); }).then(function (d) {
+    var t = (d.templates || [])[Number(i)];
+    if (!t || !t.workflow) { toast("template unavailable", true); return; }
+    editor.setValue(JSON.stringify(t.workflow, null, 2));
+    toast(t.summary || "template loaded \u2014 edit params (paths, commands) before running");
+  }).catch(function (e) { toast("load template failed: " + e, true); });
+  this.value = "";
+};
+
 function showEditor() {
   $("view-list").classList.add("hidden");
   $("view-audit").classList.add("hidden");
@@ -872,6 +897,7 @@ function showEditor() {
   $("btn-new").textContent = "\u2190 Back to instances";
   $("btn-new").classList.remove("primary");
   loadRecentDefinitions();
+  loadTemplates();
   if (editor) editor.refresh();
 }
 function showList() {

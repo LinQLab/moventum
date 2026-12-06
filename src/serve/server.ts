@@ -13,12 +13,13 @@
  *   GET  /api/definitions             Definition library (list, without the definition body)
  *   GET  /api/definitions/:id         One definition with its parsed workflow JSON
  *   GET  /api/events?limit=N          Global audit trail (instance + node + approval events, newest first)
+ *   GET  /api/templates               Scenario template library (bundled .workflow.json files + doc summary)
  *   POST /api/run                     { workflow: <TrainDefinition> } import and execute
  *   POST /api/validate                { workflow: <TrainDefinition> } → { valid, errors } (no side effects)
  */
 
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import {
@@ -38,6 +39,7 @@ import type { TrainDefinition, WorkflowInstance } from "../train/types.ts";
 
 const UI_PATH = join(dirname(fileURLToPath(import.meta.url)), "ui.html");
 const VENDOR_DIR = join(dirname(fileURLToPath(import.meta.url)), "vendor");
+const TEMPLATES_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "templates");
 
 const VENDOR_TYPES: Record<string, string> = {
   ".js": "text/javascript; charset=utf-8",
@@ -248,6 +250,41 @@ export function startServe(options: ServeOptions = {}): Promise<ServeHandle> {
         const rawLimit = Number(url.searchParams.get("limit") ?? 100);
         const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.floor(rawLimit), 1), 500) : 100;
         json(res, 200, { events: listEvents(db, limit) });
+        return;
+      }
+
+      // ── GET /api/templates ────────────────────────
+      // Scenario template library: scans templates/*.workflow.json (lazily, so edits need no restart).
+      // Summary comes from the sibling .md — first paragraph after the "# title" line. Fail-open per
+      // file: a broken template is skipped (never breaks the endpoint), missing dir → empty list.
+      if (req.method === "GET" && path === "/api/templates") {
+        const templates: Array<{ id: string; name: string; summary: string; workflow: unknown }> = [];
+        let files: string[] = [];
+        try {
+          files = readdirSync(TEMPLATES_DIR).filter((f) => f.endsWith(".workflow.json")).sort();
+        } catch {
+          files = [];
+        }
+        for (const file of files) {
+          try {
+            const workflow = JSON.parse(readFileSync(join(TEMPLATES_DIR, file), "utf-8")) as TrainDefinition & {
+              id?: string;
+              name?: string;
+            };
+            let summary = "";
+            try {
+              const md = readFileSync(join(TEMPLATES_DIR, file.replace(/\.workflow\.json$/, ".md")), "utf-8");
+              const m = md.match(/^# .+\n+([^#][^\n]+)/m);
+              if (m) summary = m[1].trim();
+            } catch {
+              summary = "";
+            }
+            templates.push({ id: workflow.id ?? file, name: workflow.name ?? file, summary, workflow });
+          } catch {
+            // unreadable/unparseable template — skip it, endpoint stays healthy
+          }
+        }
+        json(res, 200, { templates });
         return;
       }
 

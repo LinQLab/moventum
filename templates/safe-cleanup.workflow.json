@@ -1,0 +1,37 @@
+{
+  "id": "safe-cleanup",
+  "name": "Safe cleanup with approval (template)",
+  "version": "1.0.0",
+  "nodes": [
+    {
+      "id": "list",
+      "type": "train.action.runShell",
+      "name": "List stale files (dry run)",
+      "params": {
+        "command": "powershell -NoProfile -Command \"Get-ChildItem 'C:/temp/demo-cleanup' -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-30) } | Select-Object FullName, Length, LastWriteTime | Format-Table -AutoSize | Out-String\"",
+        "timeoutMs": 20000
+      },
+      "next": ["hold"]
+    },
+    {
+      "id": "hold",
+      "type": "train.approval.hitl",
+      "name": "Human reviews the file list",
+      "params": {
+        "reason": "Deletion is irreversible. Check the 'list' node output in this drawer for the exact files that will be deleted, then allow or deny."
+      },
+      "next": ["purge"]
+    },
+    {
+      "id": "purge",
+      "type": "train.action.runShell",
+      "name": "Delete approved files",
+      "params": {
+        "command": "echo DRY-RUN: nothing deleted. Replace with: Remove-ChildItem 'C:/temp/demo-cleanup/*' -Include <approved-files> -Force",
+        "timeoutMs": 30000
+      }
+    }
+  ],
+  "entryNodeId": "list",
+  "settings": { "allowAutoApprove": false, "persistTrace": true, "nornpassGate": false }
+}

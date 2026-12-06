@@ -1,0 +1,50 @@
+{
+  "id": "release-gate",
+  "name": "Release gate with human sign-off (template)",
+  "version": "1.0.0",
+  "nodes": [
+    {
+      "id": "test",
+      "type": "train.action.runShell",
+      "name": "Run test suite",
+      "params": {
+        "command": "npm test",
+        "cwd": "C:/Users/Myprogram/AgentForge/moventum",
+        "timeoutMs": 300000
+      },
+      "next": ["build"]
+    },
+    {
+      "id": "build",
+      "type": "train.action.runShell",
+      "name": "Build artifact",
+      "params": {
+        "command": "npm run build",
+        "cwd": "C:/Users/Myprogram/AgentForge/moventum",
+        "timeoutMs": 180000
+      },
+      "dependsOn": ["test"],
+      "next": ["signoff"]
+    },
+    {
+      "id": "signoff",
+      "type": "train.approval.hitl",
+      "name": "Human reviews test + build output",
+      "params": {
+        "reason": "Release gate: review the 'test' and 'build' node outputs in this drawer. Allow only when the suite is green and the artifact built."
+      },
+      "next": ["announce"]
+    },
+    {
+      "id": "announce",
+      "type": "train.action.log",
+      "name": "Record release approval",
+      "params": {
+        "message": "release approved by human sign-off - safe to tag and publish"
+      },
+      "idempotent": true
+    }
+  ],
+  "entryNodeId": "test",
+  "settings": { "allowAutoApprove": false, "persistTrace": true, "nornpassGate": false }
+}
