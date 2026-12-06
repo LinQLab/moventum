@@ -9,22 +9,26 @@
       "name": "Run test suite",
       "params": {
         "command": "npm test",
-        "cwd": "C:/Users/Myprogram/AgentForge/moventum",
         "timeoutMs": 300000
       },
-      "next": ["build"]
+      "next": [
+        "build"
+      ]
     },
     {
       "id": "build",
       "type": "train.action.runShell",
       "name": "Build artifact",
       "params": {
-        "command": "npm run build",
-        "cwd": "C:/Users/Myprogram/AgentForge/moventum",
+        "command": "npx tsc --noEmit",
         "timeoutMs": 180000
       },
-      "dependsOn": ["test"],
-      "next": ["signoff"]
+      "dependsOn": [
+        "test"
+      ],
+      "next": [
+        "signoff"
+      ]
     },
     {
       "id": "signoff",
@@ -33,7 +37,9 @@
       "params": {
         "reason": "Release gate: review the 'test' and 'build' node outputs in this drawer. Allow only when the suite is green and the artifact built."
       },
-      "next": ["announce"]
+      "next": [
+        "announce"
+      ]
     },
     {
       "id": "announce",
@@ -46,5 +52,9 @@
     }
   ],
   "entryNodeId": "test",
-  "settings": { "allowAutoApprove": false, "persistTrace": true, "nornpassGate": false }
+  "settings": {
+    "allowAutoApprove": false,
+    "persistTrace": true,
+    "nornpassGate": false
+  }
 }

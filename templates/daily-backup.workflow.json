@@ -6,9 +6,9 @@
     {
       "id": "prepare",
       "type": "train.action.runShell",
-      "name": "Create backup folder",
+      "name": "Create source and backup folders",
       "params": {
-        "command": "powershell -NoProfile -Command \"New-Item -ItemType Directory -Force -Path 'C:/backups/moventum-demo' | Out-Null; Write-Output 'backup dir ready'\"",
+        "command": "powershell -NoProfile -Command \"New-Item -ItemType Directory -Force -Path 'C:/backups/moventum-demo' | Out-Null; New-Item -ItemType Directory -Force -Path 'C:/temp/demo-project' | Out-Null; if (-not (Test-Path 'C:/temp/demo-project/sample.txt')) { Set-Content 'C:/temp/demo-project/sample.txt' 'demo file created by daily-backup template' }; Write-Output 'folders ready'\"",
         "timeoutMs": 15000
       },
       "next": ["copy"]
@@ -18,17 +18,18 @@
       "type": "train.action.runShell",
       "name": "Copy files to backup",
       "params": {
-        "command": "robocopy \"C:/Users/Myprogram/Documents/demo-project\" \"C:/backups/moventum-demo\" /E /NFL /NDL /NJH & echo done",
+        "command": "robocopy \"C:/temp/demo-project\" \"C:/backups/moventum-demo\" /E /NFL /NDL /NJH & echo done",
         "timeoutMs": 120000
       },
       "next": ["verify"]
     },
     {
       "id": "verify",
-      "type": "train.action.readFile",
-      "name": "Verify backup readable",
+      "type": "train.action.runShell",
+      "name": "Verify backup non-empty",
       "params": {
-        "path": "C:/backups/moventum-demo"
+        "command": "powershell -NoProfile -Command \"$f = Get-ChildItem 'C:/backups/moventum-demo' -File; if ($f.Count -gt 0) { Write-Output ('backup verified: ' + $f.Count + ' file(s)') } else { Write-Error 'backup dir empty'; exit 1 }\"",
+        "timeoutMs": 15000
       },
       "idempotent": true,
       "next": ["record"]

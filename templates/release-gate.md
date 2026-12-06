@@ -5,7 +5,7 @@ A mid-flow approval: automation does the heavy lifting first (tests + build), th
 ## What it does
 
 1. **test** — runs `npm test` (output captured in the drawer)
-2. **build** — runs `npm run build`; declared `dependsOn: test` so it never runs on a red suite
+2. **build** — runs `npx tsc --noEmit` (type-gate); declared `dependsOn: test` so it never runs on a red suite
 3. **signoff** — HITL stop: the reviewer reads the test/build outputs in the drawer and allows or denies
 4. **announce** — logs the approval decision (permanent audit record)
 
@@ -19,8 +19,9 @@ A mid-flow approval: automation does the heavy lifting first (tests + build), th
 
 | Node | Param | Change to |
 |------|-------|-----------|
-| `test` / `build` | `cwd` | the project you actually gate |
-| `test` / `build` | `command` | your test/build commands |
+| `test` / `build` | `command` | your test / type-gate commands |
+
+Both nodes omit `cwd`, so they run in the directory where you started `moventum serve` — the project you gate is whichever repo you launched the engine from. Add an explicit `cwd` param if you prefer to pin one.
 
 ## Extension points
 

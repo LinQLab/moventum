@@ -6,9 +6,9 @@
     {
       "id": "list",
       "type": "train.action.runShell",
-      "name": "List stale files (dry run)",
+      "name": "Prepare demo dir and list stale files",
       "params": {
-        "command": "powershell -NoProfile -Command \"Get-ChildItem 'C:/temp/demo-cleanup' -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-30) } | Select-Object FullName, Length, LastWriteTime | Format-Table -AutoSize | Out-String\"",
+        "command": "powershell -NoProfile -Command \"New-Item -ItemType Directory -Force -Path 'C:/temp/demo-cleanup' | Out-Null; $old = 'C:/temp/demo-cleanup/stale.log'; if (-not (Test-Path $old)) { Set-Content $old 'old log'; (Get-Item $old).LastWriteTime = (Get-Date).AddDays(-40) }; Get-ChildItem 'C:/temp/demo-cleanup' -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-30) } | Select-Object FullName, Length, LastWriteTime | Format-Table -AutoSize | Out-String\"",
         "timeoutMs": 20000
       },
       "next": ["hold"]
@@ -27,7 +27,7 @@
       "type": "train.action.runShell",
       "name": "Delete approved files",
       "params": {
-        "command": "echo DRY-RUN: nothing deleted. Replace with: Remove-ChildItem 'C:/temp/demo-cleanup/*' -Include <approved-files> -Force",
+        "command": "echo DRY-RUN: nothing deleted. Replace this command with the real Remove-ChildItem call for the approved file list.",
         "timeoutMs": 30000
       }
     }
