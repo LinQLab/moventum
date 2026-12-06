@@ -183,6 +183,24 @@
   }
   .drawer-actions { margin-top: 18px; display: flex; gap: 10px; }
 
+  /* global audit timeline */
+  .evt-list { display: flex; flex-direction: column; gap: 2px; }
+  .evt {
+    display: flex; align-items: baseline; gap: 12px; padding: 9px 12px;
+    border-radius: 6px; cursor: pointer; border: 1px solid transparent;
+  }
+  .evt:hover { background: var(--panel2); border-color: var(--border); }
+  .evt .e-time { flex: 0 0 150px; color: var(--fg-dim); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .evt .e-kind { flex: 0 0 168px; font-size: 11px; font-weight: 600; letter-spacing: .03em; white-space: nowrap; }
+  .evt .e-kind.run { color: var(--run); } .evt .e-kind.ok { color: var(--ok); }
+  .evt .e-kind.err { color: var(--err); } .evt .e-kind.wait { color: var(--wait); }
+  .evt .e-kind.dead { color: var(--dead); }
+  .evt .e-text { flex: 1; font-size: 13px; color: var(--fg); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .evt .e-text .dim { color: var(--fg-dim); }
+  .audit-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 14px; }
+  .audit-head h2 { margin: 0; font-size: 16px; }
+  .audit-head .hint { font-size: 12px; color: var(--fg-dim); }
+
   /* ── toast stack: action feedback ──────────────── */
   #toasts { position: fixed; right: 20px; bottom: 20px; display: flex; flex-direction: column; gap: 8px; z-index: 90; max-width: 440px; }
   .toast {
@@ -246,6 +264,7 @@
     <span class="tag">local trusted automation — dangerous steps wait for your approval, every step is auditable</span>
   </div>
   <div class="hbtns">
+    <button id="btn-audit" title="Cross-instance event timeline: every run, approval and failure, replayable">Audit trail</button>
     <button id="btn-notify" title="Alert me when a run needs my approval (notification + title badge + sound)" aria-pressed="false">Notify: off</button>
     <button id="btn-new" class="primary">&#65291; New Run</button>
   </div>
@@ -314,6 +333,20 @@
         <div class="node-card"><div class="t">train.action.log</div><div class="d">Print a message to the run log.</div><div class="p">{ message }</div></div>
         <div class="node-card"><div class="t">train.approval.hitl</div><div class="d">Pause the run until a human approves or denies.</div><div class="p">{ reason }</div></div>
       </div>
+    </div>
+  </section>
+
+  <!-- global audit timeline -->
+  <section id="view-audit" class="hidden">
+    <div class="audit-head">
+      <h2>Audit trail</h2>
+      <span class="hint">every instance event across all workflows, newest first &mdash; click a row to open the instance</span>
+    </div>
+    <div class="evt-list" id="evt-list"></div>
+    <div id="evt-empty" class="empty hidden">
+      <div class="big">&#9672;</div>
+      <h2>No events yet</h2>
+      <p>Run a workflow and its lifecycle events (started, waiting, resolved, terminal, retried) appear here.</p>
     </div>
   </section>
 </main>
@@ -834,6 +867,7 @@ $("def-recent").onchange = function () {
 
 function showEditor() {
   $("view-list").classList.add("hidden");
+  $("view-audit").classList.add("hidden");
   $("view-editor").classList.remove("hidden");
   $("btn-new").textContent = "\u2190 Back to instances";
   $("btn-new").classList.remove("primary");
@@ -842,10 +876,67 @@ function showEditor() {
 }
 function showList() {
   $("view-editor").classList.add("hidden");
+  $("view-audit").classList.add("hidden");
   $("view-list").classList.remove("hidden");
   $("btn-new").textContent = "\uFF0B New Run";
   $("btn-new").classList.add("primary");
 }
+
+/* ⑥ global audit trail: one event stream across all instances (click → instance drawer)
+   Event shape (server-side UNION of three sources):
+   { ts, kind: "instance"|"node"|"approval", instance_id, workflow_id, status, node_id, detail } */
+var EVT_STYLE = {
+  "instance:success":  { cls: "ok",   text: "finished" },
+  "instance:error":    { cls: "err",  text: "failed" },
+  "instance:crashed":  { cls: "err",  text: "crashed" },
+  "instance:waiting":  { cls: "wait", text: "waiting for approval" },
+  "instance:running":  { cls: "run",  text: "running" },
+  "instance:canceled": { cls: "dead", text: "canceled" },
+  "node:success":      { cls: "ok",   text: "step ok" },
+  "node:error":        { cls: "err",  text: "step failed" },
+  "node:started":      { cls: "run",  text: "step started" },
+  "approval:pending":  { cls: "wait", text: "approval requested" },
+  "approval:allow":    { cls: "ok",   text: "approved" },
+  "approval:deny":     { cls: "err",  text: "denied" }
+};
+function drawAudit(d) {
+  var events = d.events || [];
+  var list = $("evt-list");
+  $("evt-empty").classList.toggle("hidden", events.length > 0);
+  list.innerHTML = events.map(function (e) {
+    var k = EVT_STYLE[e.kind + ":" + e.status] ||
+      { cls: e.kind === "instance" ? "run" : "dead", text: e.kind + " \u00B7 " + (e.status || "?") };
+    var bits = [];
+    if (e.workflow_id) bits.push('<span class="dim">' + esc(e.workflow_id) + "</span>");
+    if (e.node_id) bits.push("node <b>" + esc(e.node_id) + "</b>");
+    if (e.kind === "node" && e.detail) bits.push('<span class="dim">' + esc(e.detail) + "</span>");
+    if (e.kind === "approval" && e.detail) bits.push("&ldquo;" + esc(e.detail) + "&rdquo;");
+    var when = e.ts ? String(e.ts).replace("T", " ") : "";
+    return '<div class="evt" onclick="openFromAudit(\'' + esc(e.instance_id) + '\')" title="open instance ' + esc(e.instance_id) + '">' +
+      '<span class="e-time">' + esc(when) + "</span>" +
+      '<span class="e-kind ' + k.cls + '">' + esc(k.text) + "</span>" +
+      '<span class="e-text">' + esc(e.instance_id) + (bits.length ? " &middot; " + bits.join(" &middot; ") : "") + "</span>" +
+      "</div>";
+  }).join("");
+}
+function showAudit() {
+  $("view-list").classList.add("hidden");
+  $("view-editor").classList.add("hidden");
+  $("view-audit").classList.remove("hidden");
+  $("btn-new").textContent = "\uFF0B New Run";
+  $("btn-new").classList.add("primary");
+  fetch("/api/events?limit=200").then(function (r) { return r.json(); }).then(function (d) {
+    if (d.error) { banner(d.error); return; }
+    drawAudit(d);
+  }).catch(function (e) { banner("load audit trail failed: " + e); });
+}
+function openFromAudit(id) {
+  var h = "#instance=" + encodeURIComponent(id);
+  if (location.hash === h) showDetail(id); else location.hash = h;
+}
+$("btn-audit").onclick = function () {
+  if ($("view-audit").classList.contains("hidden")) showAudit(); else showList();
+};
 
 var EXAMPLE_APPROVAL = {
   id: "release-with-approval", name: "Release flow (with human approval)", version: "1.0.0",
@@ -861,7 +952,7 @@ var EXAMPLE_LOG = {
   id: "hello-moventum", name: "Hello Moventum", version: "1.0.0",
   nodes: [
     { id: "say", type: "train.action.log", name: "Say hello", params: { message: "hello from moventum webui" }, next: ["wait"] },
-    { id: "wait", type: "train.action.wait", name: "Brief pause", params: { ms: 1000 }, idempotent: true, next: ["ghost-lint-check"] },
+    { id: "wait", type: "train.action.wait", name: "Brief pause", params: { ms: 1000 }, idempotent: true, next: ["bye"] },
     { id: "bye", type: "train.action.log", name: "Say bye", params: { message: "done" } }
   ],
   entryNodeId: "say",
@@ -929,9 +1020,10 @@ poll();
 pollTimer = setInterval(poll, 2000);
 updateNotifyBtn();
 
-// hash routing: #editor, #example=<name>, #instance=<id>
+// hash routing: #editor, #example=<name>, #instance=<id>, #audit
 function applyHash() {
   var h = location.hash;
+  if (h === "#audit") { showAudit(); return; }
   var ex = h.match(/^#editor&example=(\w+)/) || h.match(/^#example=(\w+)/);
   if (ex) {
     showEditor();

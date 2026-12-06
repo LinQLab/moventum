@@ -238,6 +238,38 @@ export function findLastErrorNodeId(db: DB, instanceId: string): string | null {
   return row ? (row.node_id as string) : null;
 }
 
+/**
+ * Global audit trail: one merged, most-recent-first event stream across all instances.
+ *
+ * Three sources share one shape — instance milestones (creation/terminal via started_at and
+ * status), node executions, and approval decisions. ts is the ISO-ish SQLite datetime string
+ * used across the Barrel; ordering is string-compared (uniform format, so lexicographic = chronological).
+ */
+export function listEvents(db: DB, limit = 100) {
+  return all(
+    db,
+    `SELECT ts, kind, instance_id, workflow_id, status, node_id, detail FROM (
+       SELECT wi.started_at AS ts, 'instance' AS kind, wi.id AS instance_id, wi.workflow_id,
+              wi.status, NULL AS node_id, NULL AS detail
+       FROM workflow_instances wi
+       UNION ALL
+       SELECT ne.timestamp AS ts, 'node' AS kind, ne.instance_id, wi.workflow_id,
+              ne.status, ne.node_id, ne.node_type AS detail
+       FROM node_executions ne
+       JOIN workflow_instances wi ON wi.id = ne.instance_id
+       UNION ALL
+       SELECT COALESCE(a.decided_at, a.created_at) AS ts, 'approval' AS kind, a.instance_id, wi.workflow_id,
+              a.decision AS status, a.node_id, substr(a.reason, 1, 160) AS detail
+       FROM approvals a
+       JOIN workflow_instances wi ON wi.id = a.instance_id
+     )
+     WHERE ts IS NOT NULL
+     ORDER BY ts DESC, kind ASC
+     LIMIT ?`,
+    [limit],
+  );
+}
+
 // ── Execution intent (write-ahead): core defense against duplicated side effects ──
 // Before executing a node, write a status='started' intent record (stable execId; same attempt reuses the same record),
 // then UPDATE it in place to a terminal status. At crash recovery: started without terminal = side-effect outcome unknown.

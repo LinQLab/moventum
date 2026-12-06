@@ -12,6 +12,7 @@
  *   6. GET /api/definitions(/:id) → definition library + rerun round-trip
  *   7. POST /api/validate → structured validation, no side effects
  *   8. POST /api/instances/:id/retry → fork failed instance, inherit nodes, resume
+ *   9. GET /api/events → global audit trail (merged, newest first)
  */
 
 import { test, describe, before, after } from "node:test";
@@ -380,6 +381,33 @@ describe("moventum serve", () => {
     const badRetry = await fetch(`${base()}/api/instances/${childId}/retry`, { method: "POST" });
     assert.equal(badRetry.status, 500);
     assert.match((await badRetry.json()).error, /only failed/);
+  });
+
+  test("GET /api/events merges instance, node and approval events, newest first", async () => {
+    const res = await fetch(`${base()}/api/events?limit=200`);
+    assert.equal(res.status, 200);
+    const { events } = await res.json();
+    assert.ok(Array.isArray(events) && events.length > 0, "earlier cases produced events");
+
+    // Shape: every event carries the common fields
+    for (const e of events) {
+      assert.ok(e.ts, "event must have ts");
+      assert.ok(["instance", "node", "approval"].includes(e.kind), "kind must be one of the three sources");
+      assert.ok(e.instance_id, "event must reference an instance");
+    }
+    // Ordering: ts descending (lexicographic = chronological for SQLite datetime strings)
+    for (let i = 1; i < events.length; i++) {
+      assert.ok(events[i - 1].ts >= events[i].ts, "events must be newest first");
+    }
+    // Coverage: earlier scenarios must show up in all three kinds
+    assert.ok(events.some((e) => e.kind === "node"), "node executions recorded");
+    assert.ok(events.some((e) => e.kind === "approval"), "approval decisions recorded");
+    // limit is honored
+    const one = await (await fetch(`${base()}/api/events?limit=1`)).json();
+    assert.equal(one.events.length, 1);
+    // Nonsense limit fails closed to the default instead of throwing
+    const weird = await (await fetch(`${base()}/api/events?limit=99999`)).json();
+    assert.ok(weird.events.length <= 500);
   });
 
   test("GET /vendor/* serves vendored CodeMirror assets", async () => {

@@ -12,6 +12,7 @@
  *   POST /api/instances/:id/retry     { fromNodeId?, overrides? } fork a failed instance and resume at the failed node
  *   GET  /api/definitions             Definition library (list, without the definition body)
  *   GET  /api/definitions/:id         One definition with its parsed workflow JSON
+ *   GET  /api/events?limit=N          Global audit trail (instance + node + approval events, newest first)
  *   POST /api/run                     { workflow: <TrainDefinition> } import and execute
  *   POST /api/validate                { workflow: <TrainDefinition> } → { valid, errors } (no side effects)
  */
@@ -29,6 +30,7 @@ import {
   getNodeExecutions,
   getInstance,
   getDefinition,
+  listEvents,
 } from "../barrel/repository.ts";
 import { createCliEngine } from "../runtime.ts";
 import { validateDefinition } from "../train/validate.ts";
@@ -237,6 +239,15 @@ export function startServe(options: ServeOptions = {}): Promise<ServeHandle> {
           version: row.version,
           workflow: JSON.parse(row.definition),
         });
+        return;
+      }
+
+      // ── GET /api/events ───────────────────────────
+      // Global audit trail, newest first. limit: default 100, hard-capped at 500 (fail-closed on nonsense).
+      if (req.method === "GET" && path === "/api/events") {
+        const rawLimit = Number(url.searchParams.get("limit") ?? 100);
+        const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.floor(rawLimit), 1), 500) : 100;
+        json(res, 200, { events: listEvents(db, limit) });
         return;
       }
 
