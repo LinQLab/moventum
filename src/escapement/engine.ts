@@ -12,7 +12,7 @@
 
 import type { TrainDefinition, TrainNode, TrainId, WorkflowInstance, NodeExecutionResult, MoventumNodeType, ExecutionStatus } from "../train/types.ts";
 import { transfer, canTransfer, isTerminal } from "./state.ts";
-import { insertInstance, getInstance, getDefinition, insertNodeExecution, updateInstanceStatus, getApproval, insertApproval, nodeExecutionId, getNodeExecution, insertNodeIntent, resolveNodeIntent } from "../barrel/repository.ts";
+import { insertInstance, getInstance, getDefinition, insertNodeExecution, updateInstanceStatus, getApproval, insertApproval, nodeExecutionId, getNodeExecution, insertNodeIntent, resolveNodeIntent, getNodeExecutions, copyTerminalExecutions, findLastErrorNodeId, upsertDefinition } from "../barrel/repository.ts";
 import { run } from "../barrel/sqlite.ts";
 import { requiresGate, type GateProvider } from "../regulator/gate.ts";
 import type { StrikeEvent, StrikeEmitter } from "../strike/events.ts";
@@ -194,6 +194,19 @@ export class MoventumEngine {
       inputs: instance.inputs,
       previousOutputs: new Map(),
     };
+
+    // Pre-fill upstream outputs from terminal node executions. Checkpoint recovery and
+    // retry-from-failure start mid-DAG: earlier nodes are skipped by the idempotency gate
+    // and must still be visible to downstream nodes without re-running their side effects.
+    for (const exec of getNodeExecutions(this.db, instanceId)) {
+      if (exec.status === "success") {
+        try {
+          ctx.previousOutputs.set(exec.node_id as string, JSON.parse((exec.output as string) || "{}"));
+        } catch {
+          // Unparseable stored output — downstream node sees no output rather than crashing
+        }
+      }
+    }
 
     // Skip already-executed nodes (checkpoint recovery resumes from currentNodeId)
     let startIndex = 0;
@@ -397,6 +410,82 @@ export class MoventumEngine {
     this.report({ kind: "instance.terminal", instanceId, outcome: "success", ts: this.now() });
 
     return instance;
+  }
+
+  /**
+   * Retry a failed instance by forking, not resurrecting.
+   *
+   * The parent instance stays terminal (history is immutable); a new instance is created
+   * inheriting the parent's completed node executions — the idempotency gate then skips
+   * those nodes without re-running side effects — and execution resumes at the failed node.
+   *
+   * With `overrides` ({ nodeId: { params } }), the definition is snapshotted under a new id
+   * (`<orig>-retry-<ts>`) so the historical definition is never mutated.
+   *
+   * @param parentInstanceId terminal error instance to retry from
+   * @param options.fromNodeId resume point (default: most recent failed node)
+   * @param options.overrides per-node params patches applied to the snapshot
+   */
+  async retryFrom(
+    parentInstanceId: string,
+    options: {
+      fromNodeId?: string;
+      overrides?: Record<string, { params?: Record<string, unknown> }>;
+    } = {},
+  ): Promise<WorkflowInstance> {
+    const row = getInstance(this.db, parentInstanceId);
+    if (!row) throw new Error(`instance not found: ${parentInstanceId}`);
+    if (row.status !== "error") {
+      throw new Error(`only failed (error) instances can be retried (current: ${row.status})`);
+    }
+
+    const defRow = getDefinition(this.db, row.workflow_id);
+    if (!defRow) throw new Error(`definition not found: ${row.workflow_id}`);
+    const parentDef: TrainDefinition = JSON.parse(defRow.definition);
+
+    // Resolve the resume point before forking
+    const fromNodeId = options.fromNodeId ?? findLastErrorNodeId(this.db, parentInstanceId);
+    if (!fromNodeId || !parentDef.nodes.some((n) => n.id === fromNodeId)) {
+      throw new Error(`cannot determine retry resume point: node "${fromNodeId ?? "?"}" not found in definition`);
+    }
+
+    // Snapshot the definition when params are overridden (history stays immutable);
+    // otherwise reuse the parent definition as-is.
+    let effDef = parentDef;
+    const overrides = options.overrides ?? {};
+    const hasOverrides = Object.keys(overrides).length > 0;
+    if (hasOverrides) {
+      effDef = JSON.parse(JSON.stringify(parentDef)) as TrainDefinition;
+      for (const [nodeId, patch] of Object.entries(overrides)) {
+        const node = effDef.nodes.find((n) => n.id === nodeId);
+        if (!node) throw new Error(`override targets unknown node: ${nodeId}`);
+        node.params = { ...(node.params ?? {}), ...(patch.params ?? {}) };
+      }
+      effDef = { ...effDef, id: `${parentDef.id}-retry-${Date.now().toString(36)}`, name: `${parentDef.name} (retry)` };
+      upsertDefinition(this.db, {
+        id: effDef.id,
+        name: effDef.name,
+        description: `retry snapshot of ${parentDef.id} (instance ${parentInstanceId})`,
+        version: effDef.version,
+        definition: JSON.stringify(effDef),
+      });
+      this.registerDefinition(effDef);
+    }
+
+    // Fork: new instance inheriting the parent's terminal executions
+    const instanceId = `${effDef.id}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    insertInstance(this.db, {
+      id: instanceId,
+      workflow_id: effDef.id,
+      status: "new",
+      current_node_id: fromNodeId,
+      inputs: row.inputs ?? undefined,
+      trace_id: instanceId,
+    });
+    copyTerminalExecutions(this.db, parentInstanceId, instanceId);
+    this.report({ kind: "instance.retried", instanceId, parentInstanceId, resumeFrom: fromNodeId, ts: this.now() });
+
+    return this.run(instanceId);
   }
 
   /**

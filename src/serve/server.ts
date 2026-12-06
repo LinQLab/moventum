@@ -9,9 +9,11 @@
  *   POST /api/instances/:id/approve   { decision: "allow" | "deny" }
  *   POST /api/instances/:id/recover   Crash recovery
  *   POST /api/instances/:id/cancel    Cooperative cancel (stops after the current node finishes)
+ *   POST /api/instances/:id/retry     { fromNodeId?, overrides? } fork a failed instance and resume at the failed node
  *   GET  /api/definitions             Definition library (list, without the definition body)
  *   GET  /api/definitions/:id         One definition with its parsed workflow JSON
  *   POST /api/run                     { workflow: <TrainDefinition> } import and execute
+ *   POST /api/validate                { workflow: <TrainDefinition> } → { valid, errors } (no side effects)
  */
 
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
@@ -140,7 +142,7 @@ export function startServe(options: ServeOptions = {}): Promise<ServeHandle> {
       }
 
       // ── /api/instances/:id[...] ───────────────────
-      const m = path.match(/^\/api\/instances\/([^/]+)(\/(approve|recover|cancel))?$/);
+      const m = path.match(/^\/api\/instances\/([^/]+)(\/(approve|recover|cancel|retry))?$/);
       if (m) {
         const id = decodeURIComponent(m[1]);
         const action = m[3];
@@ -193,6 +195,22 @@ export function startServe(options: ServeOptions = {}): Promise<ServeHandle> {
           json(res, 200, { status: instance.status });
           return;
         }
+
+        // Retry-from-failure: fork (parent stays terminal), inherit completed nodes, resume at the failed node
+        if (req.method === "POST" && action === "retry") {
+          const parent = getInstance(db, id);
+          if (!parent) { json(res, 404, { error: `instance not found: ${id}` }); return; }
+          const body = JSON.parse((await readBody(req)) || "{}") as {
+            fromNodeId?: string;
+            overrides?: Record<string, { params?: Record<string, unknown> }>;
+          };
+          const instance: WorkflowInstance = await engine.retryFrom(id, {
+            fromNodeId: typeof body.fromNodeId === "string" ? body.fromNodeId : undefined,
+            overrides: body.overrides && typeof body.overrides === "object" ? body.overrides : undefined,
+          });
+          json(res, 200, { instanceId: instance.id, status: instance.status });
+          return;
+        }
       }
 
       // ── GET /api/definitions ──────────────────────
@@ -219,6 +237,20 @@ export function startServe(options: ServeOptions = {}): Promise<ServeHandle> {
           version: row.version,
           workflow: JSON.parse(row.definition),
         });
+        return;
+      }
+
+      // ── POST /api/validate ────────────────────────
+      // Side-effect-free validation for the editor: same validator as /api/run, structured errors back.
+      if (req.method === "POST" && path === "/api/validate") {
+        const body = JSON.parse((await readBody(req)) || "{}") as { workflow?: unknown };
+        const raw = body.workflow;
+        if (!raw || typeof raw !== "object") {
+          json(res, 400, { error: "body must be { workflow: <definition object> }" });
+          return;
+        }
+        const check = validateDefinition(raw as TrainDefinition);
+        json(res, 200, { valid: check.ok, errors: check.errors });
         return;
       }
 

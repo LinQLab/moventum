@@ -208,6 +208,36 @@ export function getNodeExecutions(db: DB, instanceId: string) {
   ]);
 }
 
+/**
+ * Copy terminal node executions (success/skipped, never started/error) from one
+ * instance to another, rewriting the idempotency key for the target instance.
+ *
+ * Used by retry-from-failure: the fork inherits the parent's completed work so the
+ * idempotency gate skips those nodes (side effects never run twice), while the
+ * failed node (and anything after it) re-executes fresh.
+ */
+export function copyTerminalExecutions(db: DB, fromInstanceId: string, toInstanceId: string): number {
+  const result = run(
+    db,
+    `INSERT INTO node_executions (id, instance_id, node_id, node_type, status, input, output, duration_ms, attempt, timestamp)
+     SELECT ?2 || ':' || node_id || ':a' || attempt, ?2, node_id, node_type, status, input, output, duration_ms, attempt, timestamp
+     FROM node_executions
+     WHERE instance_id = ?1 AND status IN ('success', 'skipped')`,
+    [fromInstanceId, toInstanceId],
+  );
+  return Number(result?.changes ?? 0);
+}
+
+/** Most recent failed node of an instance (retry resume point), or null when none. */
+export function findLastErrorNodeId(db: DB, instanceId: string): string | null {
+  const row = get(
+    db,
+    "SELECT node_id FROM node_executions WHERE instance_id = ? AND status = 'error' ORDER BY timestamp DESC LIMIT 1",
+    [instanceId],
+  );
+  return row ? (row.node_id as string) : null;
+}
+
 // ── Execution intent (write-ahead): core defense against duplicated side effects ──
 // Before executing a node, write a status='started' intent record (stable execId; same attempt reuses the same record),
 // then UPDATE it in place to a terminal status. At crash recovery: started without terminal = side-effect outcome unknown.

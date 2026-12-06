@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>moventum — local trusted automation</title>
 <link rel="stylesheet" href="/vendor/codemirror.min.css">
+<link rel="stylesheet" href="/vendor/lint.min.css">
 <style>
   :root {
     --bg: #0d1117; --panel: #161b22; --panel2: #1c2128; --border: #30363d;
@@ -151,6 +152,11 @@
   .errbox {
     background: rgba(248,81,73,.1); border: 1px solid var(--err); border-radius: 6px;
     color: var(--err); font-size: 12px; padding: 10px 12px; margin-bottom: 16px; word-break: break-word;
+  }
+  #d-retry-params {
+    width: 100%; margin-top: 10px; background: var(--panel2); color: var(--fg);
+    border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px;
+    font-family: var(--mono); font-size: 12px; resize: vertical; box-sizing: border-box;
   }
   .tl { border-left: 2px solid var(--border); margin-left: 8px; }
   .tl-item { position: relative; padding: 8px 0 8px 22px; }
@@ -324,6 +330,14 @@
     <div class="meta-cell"><div class="k">Steps</div><div class="v" id="d-steps">—</div></div>
   </div>
   <div id="d-error" class="errbox hidden"></div>
+  <details id="d-retry-wrap" class="hidden">
+    <summary>fix &amp; retry — edit failed node params (<span id="d-retry-node"></span>)</summary>
+    <textarea id="d-retry-params" rows="6" spellcheck="false" aria-label="Failed node params JSON"></textarea>
+    <div class="drawer-actions">
+      <button class="primary" onclick="retryFailed(true)">Retry with these params</button>
+      <button onclick="retryFailed(false)">Retry unchanged</button>
+    </div>
+  </details>
   <div class="tl" id="d-timeline"></div>
   <details id="d-def-wrap" class="hidden">
     <summary>workflow definition (read-only)</summary>
@@ -338,6 +352,7 @@
 <script src="/vendor/codemirror.min.js"></script>
 <script src="/vendor/json-mode.min.js"></script>
 <script src="/vendor/matchbrackets.min.js"></script>
+<script src="/vendor/lint.min.js"></script>
 <script>
 "use strict";
 var $ = function (id) { return document.getElementById(id); };
@@ -653,6 +668,35 @@ function rerunDefinition(id) {
   }).catch(function (e) { toast("rerun failed: " + e, true); });
 }
 
+/* ⑤ retry-from-failure: fork (parent stays terminal), inherit completed steps, resume at the failed node */
+function retryFailed(withEdits) {
+  var id = currentDetailId;
+  if (!id) return;
+  var body = {};
+  if (withEdits) {
+    var params;
+    try { params = JSON.parse($("d-retry-params").value); } catch (e) {
+      toast("params JSON invalid: " + e.message, true);
+      return;
+    }
+    var nodeId = $("d-retry-node").textContent;
+    if (!nodeId) { toast("no failed node to override", true); return; }
+    body.overrides = {};
+    body.overrides[nodeId] = { params: params };
+  }
+  fetch("/api/instances/" + encodeURIComponent(id) + "/retry", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  }).then(function (r) { return r.json(); }).then(function (d) {
+    if (d.error) { toast("retry failed: " + d.error, true); return; }
+    toast("retry forked: " + d.instanceId);
+    $("drawer").classList.remove("open");
+    currentDetailId = null;
+    var h = "#instance=" + encodeURIComponent(d.instanceId);
+    if (location.hash === h) showDetail(d.instanceId); else location.hash = h;
+  }).catch(function (e) { toast("retry failed: " + e, true); });
+}
+
 function showDetail(id, quiet) {
   fetch("/api/instances/" + id).then(function (r) { return r.json(); }).then(function (d) {
     if (d.error) { if (!quiet) banner(d.error); return; }
@@ -673,6 +717,7 @@ function showDetail(id, quiet) {
     }
     if (inst.status === "crashed" || inst.status === "error") {
       acts += '<button onclick="recover(\'' + esc(id) + '\')">Recover</button>';
+      acts += '<button class="primary" title="Fork a new instance inheriting completed steps, resume at the failed node" onclick="retryFailed(false)">Retry from failure</button>';
     }
     if (d.definition) {
       acts += '<button title="Start a fresh instance from this workflow definition" onclick="rerunDefinition(\'' + esc(id) + '\')">Run again</button>';
@@ -693,6 +738,21 @@ function showDetail(id, quiet) {
       errEl.textContent = "✗ " + ((err && err.code) ? err.code + ": " : "") + msg;
       errEl.classList.remove("hidden");
     } else errEl.classList.add("hidden");
+
+    /* ⑤ retry-from-failure: prefill the failed node's params for editing */
+    var retryWrap = $("d-retry-wrap");
+    if (inst.status === "error" || inst.status === "crashed") {
+      var failed = null;
+      for (var ei = execs.length - 1; ei >= 0; ei--) {
+        if (execs[ei].status === "error") { failed = execs[ei]; break; }
+      }
+      if (failed && d.definition) {
+        var fnode = (d.definition.nodes || []).find(function (n) { return n.id === failed.node_id; });
+        $("d-retry-node").textContent = failed.node_id;
+        $("d-retry-params").value = JSON.stringify((fnode && fnode.params) || {}, null, 2);
+        retryWrap.classList.remove("hidden");
+      } else retryWrap.classList.add("hidden");
+    } else retryWrap.classList.add("hidden");
 
     $("d-timeline").innerHTML = execs.map(function (e) {
       return '<div class="tl-item ' + esc(e.status) + '">' +
@@ -801,7 +861,7 @@ var EXAMPLE_LOG = {
   id: "hello-moventum", name: "Hello Moventum", version: "1.0.0",
   nodes: [
     { id: "say", type: "train.action.log", name: "Say hello", params: { message: "hello from moventum webui" }, next: ["wait"] },
-    { id: "wait", type: "train.action.wait", name: "Brief pause", params: { ms: 1000 }, idempotent: true, next: ["bye"] },
+    { id: "wait", type: "train.action.wait", name: "Brief pause", params: { ms: 1000 }, idempotent: true, next: ["ghost-lint-check"] },
     { id: "bye", type: "train.action.log", name: "Say bye", params: { message: "done" } }
   ],
   entryNodeId: "say",
@@ -821,7 +881,38 @@ $("btn-close").onclick = function () {
 };
 $("wf-filter").onchange = function () { drawInstances(allInstances); };
 
-// CodeMirror editor (JSON mode + bracket matching, moventum dark theme)
+/* ④ live lint: JSON syntax errors inline (exact line), structural errors via POST /api/validate */
+function lintWorkflow(value, update) {
+  var anns = [];
+  if (!value.trim()) { update(anns); return; }
+  var wf;
+  try { wf = JSON.parse(value); } catch (e) {
+    var line = 0, m = String(e.message).match(/position (\d+)/i);
+    if (m) line = value.slice(0, Number(m[1])).split("\n").length - 1;
+    anns.push({ message: e.message, severity: "error", from: { line: line, ch: 0 } });
+    update(anns);
+    return;
+  }
+  fetch("/api/validate", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ workflow: wf })
+  }).then(function (r) { return r.json(); }).then(function (d) {
+    if (d.error) { anns.push({ message: d.error, severity: "error", from: { line: 0, ch: 0 } }); update(anns); return; }
+    (d.errors || []).forEach(function (err) {
+      var line = 0;
+      var nm = String(err.path || "").match(/^nodes\.([^.]+)/);
+      if (nm) { // point at the offending node's "id": "..." line when findable
+        var idx = value.indexOf('"id": "' + nm[1] + '"');
+        if (idx < 0) idx = value.indexOf('"id":"' + nm[1] + '"');
+        if (idx >= 0) line = value.slice(0, idx).split("\n").length - 1;
+      }
+      anns.push({ message: err.path + ": " + err.message, severity: "error", from: { line: line, ch: 0 } });
+    });
+    update(anns);
+  }).catch(function () { update(anns); /* server unreachable — stay quiet */ });
+}
+
+// CodeMirror editor (JSON mode + bracket matching + live lint, moventum dark theme)
 editor = CodeMirror.fromTextArea($("wf-json"), {
   mode: { name: "javascript", json: true },
   theme: "moventum",
@@ -829,6 +920,8 @@ editor = CodeMirror.fromTextArea($("wf-json"), {
   lineNumbers: true,
   indentUnit: 2,
   tabSize: 2,
+  gutters: ["CodeMirror-lint-markers"],
+  lint: { async: true, delay: 700, getAnnotations: lintWorkflow },
   placeholder: "Paste a workflow definition JSON here, or load an example below…"
 });
 

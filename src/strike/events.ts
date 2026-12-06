@@ -7,6 +7,7 @@
  *   instance.started   → instance started executing
  *   instance.waiting   → HITL approval interception (waiting on an external decision)
  *   instance.resolved  → approval resolved (allow/deny)
+ *   instance.retried   → failed instance forked for retry-from-failure (new instance)
  *   instance.terminal  → terminal state (success/error/canceled)
  *
  * Design discipline:
@@ -21,6 +22,7 @@ export type StrikeEvent =
   | { kind: "instance.started"; instanceId: string; workflowId: string; ts: string }
   | { kind: "instance.waiting"; instanceId: string; nodeId: string; reason: string; ts: string }
   | { kind: "instance.resolved"; instanceId: string; nodeId: string; decision: "allow" | "deny"; ts: string }
+  | { kind: "instance.retried"; instanceId: string; parentInstanceId: string; resumeFrom: string; ts: string }
   | { kind: "instance.terminal"; instanceId: string; outcome: StrikeOutcome; ts: string };
 
 export type StrikeEventKind = StrikeEvent["kind"];
@@ -42,6 +44,7 @@ export function isStrikeEvent(value: unknown): value is StrikeEvent {
     kind === "instance.started" ||
     kind === "instance.waiting" ||
     kind === "instance.resolved" ||
+    kind === "instance.retried" ||
     kind === "instance.terminal"
   );
 }
