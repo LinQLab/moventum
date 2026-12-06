@@ -197,6 +197,25 @@
   .evt .e-kind.dead { color: var(--dead); }
   .evt .e-text { flex: 1; font-size: 13px; color: var(--fg); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .evt .e-text .dim { color: var(--fg-dim); }
+
+  /* ── triggers page (M-T1 cron) ─────────────────── */
+  .trig-debts { margin-bottom: 14px; }
+  .debt {
+    display: flex; align-items: center; gap: 10px; padding: 10px 14px; margin-bottom: 8px;
+    border-radius: 6px; background: rgba(210,153,34,.08); border: 1px solid var(--wait); font-size: 13px;
+  }
+  .debt .warn { color: var(--wait); flex: none; }
+  .debt .d-ts { color: var(--fg-dim); font-size: 12px; white-space: nowrap; }
+  .debt .d-btns { margin-left: auto; white-space: nowrap; }
+  .debt button { padding: 4px 12px; font-size: 12px; margin-left: 6px; }
+  .trig-new { display: flex; gap: 10px; margin-top: 16px; align-items: center; flex-wrap: wrap; }
+  .trig-new select, .trig-new input {
+    padding: 8px 10px; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 6px; color: var(--fg); font-size: 13px;
+  }
+  .trig-new input { flex: 1 1 140px; min-width: 120px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .trig-new .tzw { width: 170px; }
+  .trig-new code { color: var(--fg-dim); font-size: 12px; }
   .audit-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 14px; }
   .audit-head h2 { margin: 0; font-size: 16px; }
   .audit-head .hint { font-size: 12px; color: var(--fg-dim); }
@@ -265,6 +284,7 @@
   </div>
   <div class="hbtns">
     <button id="btn-audit" title="Cross-instance event timeline: every run, approval and failure, replayable">Audit trail</button>
+    <button id="btn-triggers" title="Cron schedules: fire workflows on a clock while serve runs; missed schedules become debts for you to resolve">Triggers</button>
     <button id="btn-notify" title="Alert me when a run needs my approval (notification + title badge + sound)" aria-pressed="false">Notify: off</button>
     <button id="btn-new" class="primary">&#65291; New Run</button>
   </div>
@@ -348,6 +368,45 @@
       <div class="big">&#9672;</div>
       <h2>No events yet</h2>
       <p>Run a workflow and its lifecycle events (started, waiting, resolved, terminal, retried) appear here.</p>
+    </div>
+  </section>
+
+  <!-- triggers (M-T1 cron): schedules + missed debts -->
+  <section id="view-triggers" class="hidden">
+    <div class="audit-head">
+      <h2>Triggers</h2>
+      <span class="hint">cron schedules fire while <code>moventum serve</code> is running &mdash; missed schedules become debts for you to resolve, never auto-replayed</span>
+    </div>
+    <div id="trig-debts" class="trig-debts hidden"></div>
+    <div class="table-wrap">
+      <table id="trig-tbl" class="hidden">
+        <thead><tr>
+          <th style="width:56px">on</th><th>workflow</th><th>schedule</th>
+          <th style="width:165px">next due (UTC)</th><th style="width:165px">last fired (UTC)</th><th style="width:210px">actions</th>
+        </tr></thead>
+        <tbody id="trig-rows"></tbody>
+      </table>
+    </div>
+    <div id="trig-empty" class="empty">
+      <div class="big">&#9200;</div>
+      <h2>No triggers yet</h2>
+      <p>Arm a cron schedule below &mdash; e.g. every day at 09:00 Shanghai: <code>0 9 * * *</code></p>
+    </div>
+    <div class="trig-new">
+      <select id="trig-wf" aria-label="Workflow to trigger"><option value="">loading workflows…</option></select>
+      <input id="trig-expr" placeholder="0 9 * * *" spellcheck="false" aria-label="Cron expression">
+      <select id="trig-tz" class="tzw" aria-label="Timezone">
+        <option value="UTC">UTC</option>
+        <option value="Asia/Shanghai" selected>Asia/Shanghai</option>
+        <option value="Asia/Hong_Kong">Asia/Hong_Kong</option>
+        <option value="Asia/Tokyo">Asia/Tokyo</option>
+        <option value="Asia/Singapore">Asia/Singapore</option>
+        <option value="Europe/London">Europe/London</option>
+        <option value="Europe/Berlin">Europe/Berlin</option>
+        <option value="America/New_York">America/New_York</option>
+        <option value="America/Los_Angeles">America/Los_Angeles</option>
+      </select>
+      <button id="btn-trig-add" class="primary">Arm trigger</button>
     </div>
   </section>
 </main>
@@ -893,6 +952,7 @@ $("tpl-select").onchange = function () {
 function showEditor() {
   $("view-list").classList.add("hidden");
   $("view-audit").classList.add("hidden");
+  $("view-triggers").classList.add("hidden");
   $("view-editor").classList.remove("hidden");
   $("btn-new").textContent = "\u2190 Back to instances";
   $("btn-new").classList.remove("primary");
@@ -903,14 +963,16 @@ function showEditor() {
 function showList() {
   $("view-editor").classList.add("hidden");
   $("view-audit").classList.add("hidden");
+  $("view-triggers").classList.add("hidden");
   $("view-list").classList.remove("hidden");
   $("btn-new").textContent = "\uFF0B New Run";
   $("btn-new").classList.add("primary");
 }
 
 /* ⑥ global audit trail: one event stream across all instances (click → instance drawer)
-   Event shape (server-side UNION of three sources):
-   { ts, kind: "instance"|"node"|"approval", instance_id, workflow_id, status, node_id, detail } */
+   Event shape (server-side UNION of four sources — instances, nodes, approvals, trigger runs):
+   { ts, kind: "instance"|"node"|"approval"|"trigger", instance_id, workflow_id, status, node_id, detail }
+   trigger:missed rows carry no instance_id (nothing ran) — not clickable, detail shows the debt. */
 var EVT_STYLE = {
   "instance:success":  { cls: "ok",   text: "finished" },
   "instance:error":    { cls: "err",  text: "failed" },
@@ -923,7 +985,10 @@ var EVT_STYLE = {
   "node:started":      { cls: "run",  text: "step started" },
   "approval:pending":  { cls: "wait", text: "approval requested" },
   "approval:allow":    { cls: "ok",   text: "approved" },
-  "approval:deny":     { cls: "err",  text: "denied" }
+  "approval:deny":     { cls: "err",  text: "denied" },
+  "trigger:fired":     { cls: "run",  text: "trigger fired" },
+  "trigger:missed":    { cls: "wait", text: "trigger missed" },
+  "trigger:error":     { cls: "err",  text: "trigger error" }
 };
 function drawAudit(d) {
   var events = d.events || [];
@@ -937,17 +1002,22 @@ function drawAudit(d) {
     if (e.node_id) bits.push("node <b>" + esc(e.node_id) + "</b>");
     if (e.kind === "node" && e.detail) bits.push('<span class="dim">' + esc(e.detail) + "</span>");
     if (e.kind === "approval" && e.detail) bits.push("&ldquo;" + esc(e.detail) + "&rdquo;");
+    if (e.kind === "trigger" && e.detail) bits.push('<span class="dim">' + esc(e.detail) + "</span>");
     var when = e.ts ? String(e.ts).replace("T", " ") : "";
-    return '<div class="evt" onclick="openFromAudit(\'' + esc(e.instance_id) + '\')" title="open instance ' + esc(e.instance_id) + '">' +
+    var open = e.instance_id
+      ? ' onclick="openFromAudit(\'' + esc(e.instance_id) + '\')" title="open instance ' + esc(e.instance_id) + '"'
+      : ' title="trigger event \u2014 no instance was run"';
+    return "<div class=\"evt\"" + open + ">" +
       '<span class="e-time">' + esc(when) + "</span>" +
       '<span class="e-kind ' + k.cls + '">' + esc(k.text) + "</span>" +
-      '<span class="e-text">' + esc(e.instance_id) + (bits.length ? " &middot; " + bits.join(" &middot; ") : "") + "</span>" +
+      '<span class="e-text">' + esc(e.instance_id || "(no instance \u2014 see detail)") + (bits.length ? " &middot; " + bits.join(" &middot; ") : "") + "</span>" +
       "</div>";
   }).join("");
 }
 function showAudit() {
   $("view-list").classList.add("hidden");
   $("view-editor").classList.add("hidden");
+  $("view-triggers").classList.add("hidden");
   $("view-audit").classList.remove("hidden");
   $("btn-new").textContent = "\uFF0B New Run";
   $("btn-new").classList.add("primary");
@@ -962,6 +1032,133 @@ function openFromAudit(id) {
 }
 $("btn-audit").onclick = function () {
   if ($("view-audit").classList.contains("hidden")) showAudit(); else showList();
+};
+
+/* ⑦ triggers (M-T1 cron): list + debts + arm form.
+   GET /api/triggers → { triggers: [{id,kind,workflow_id,workflow_name,spec,enabled,inputs,
+   next_due_at,last_fired_at,runs}], debts: [missed runs] } */
+function showTriggers() {
+  ["view-list", "view-editor", "view-audit", "view-triggers"].forEach(function (v) {
+    $(v).classList.toggle("hidden", v !== "view-triggers");
+  });
+  $("btn-new").textContent = "\uFF0B New Run";
+  $("btn-new").classList.add("primary");
+  // workflow dropdown (definitions already imported via run/editor; triggers reference them)
+  fetch("/api/definitions").then(function (r) { return r.json(); }).then(function (d) {
+    var opts = '<option value="">pick a workflow…</option>';
+    (d.definitions || []).forEach(function (w) {
+      opts += '<option value="' + esc(w.id) + '">' + esc(w.name || w.id) + "</option>";
+    });
+    $("trig-wf").innerHTML = opts;
+  }).catch(function () { $("trig-wf").innerHTML = '<option value="">(failed to load)</option>'; });
+  fetch("/api/triggers").then(function (r) { return r.json(); }).then(drawTriggers)
+    .catch(function (e) { toast("load triggers failed: " + e, true); });
+}
+function drawTriggers(d) {
+  var triggers = d.triggers || [], debts = d.debts || [];
+  var box = $("trig-debts");
+  box.classList.toggle("hidden", debts.length === 0);
+  box.innerHTML = debts.map(function (r) {
+    return '<div class="debt"><span class="warn">&#9888;</span>' +
+      "<span><b>missed schedule</b> " + esc(r.trigger_id) + " (" + esc(r.workflow_id) + ") was due " +
+      '<span class="d-ts">' + esc(r.ts) + " UTC</span> while serve was closed</span>" +
+      '<span class="d-btns"><button onclick="debtRunNow(\'' + esc(r.id) + "','" + esc(r.trigger_id) + '\')">&#9654; Run now</button>' +
+      '<button onclick="debtDismiss(\'' + esc(r.id) + '\')">Dismiss</button></span></div>';
+  }).join("");
+  var showTable = triggers.length > 0;
+  $("trig-tbl").classList.toggle("hidden", !showTable);
+  $("trig-empty").classList.toggle("hidden", showTable);
+  $("trig-rows").innerHTML = triggers.map(function (t) {
+    var spec = {};
+    try { spec = JSON.parse(t.spec) || {}; } catch (e) { /* broken spec shows raw */ }
+    var sched = esc(spec.expr || String(t.spec)) + (spec.tz && spec.tz !== "UTC" ? ' <span class="dim" style="color:var(--fg-dim);font-size:11px">@' + esc(spec.tz) + "</span>" : "");
+    var runs = t.runs || [];
+    var lastRun = runs.length > 0 ? runs[0] : null;
+    var lastCell = t.last_fired_at
+      ? esc(String(t.last_fired_at).replace("T", " ")) + (lastRun && lastRun.status === "error" ? ' <span style="color:var(--err)">err</span>' : "")
+      : "&mdash;";
+    return "<tr>" +
+      '<td><input type="checkbox" ' + (t.enabled ? "checked" : "") + ' onchange="toggleTrig(\'' + esc(t.id) + "', this.checked)\" title=\"" + (t.enabled ? "enabled" : "disabled") + '"></td>' +
+      "<td><b>" + esc(t.workflow_name) + '</b> <span style="color:var(--fg-dim);font-size:11px">' + esc(t.workflow_id) + "</span></td>" +
+      "<td>" + sched + "</td>" +
+      '<td class="time">' + (t.next_due_at ? esc(String(t.next_due_at).replace("T", " ")) : "&mdash;") + "</td>" +
+      '<td class="time">' + lastCell + "</td>" +
+      '<td class="actions">' +
+      '<button onclick="fireTrig(\'' + esc(t.id) + '\')">&#9654; Run now</button>' +
+      '<button onclick="removeTrig(\'' + esc(t.id) + '\')">Delete</button>' +
+      "</td></tr>";
+  }).join("");
+}
+function toggleTrig(id, on) {
+  fetch("/api/triggers/" + encodeURIComponent(id) + "/" + (on ? "enable" : "disable"), { method: "POST" })
+    .then(function (r) { return r.json(); })
+    .then(function (d) {
+      if (d.error) { toast(d.error, true); showTriggers(); return; }
+      toast(on ? "trigger enabled \u2014 re-armed from now" : "trigger disabled");
+      showTriggers();
+    })
+    .catch(function (e) { toast("toggle failed: " + e, true); });
+}
+function fireTrig(id) {
+  fetch("/api/triggers/" + encodeURIComponent(id) + "/fire", { method: "POST" })
+    .then(function (r) { return r.json(); })
+    .then(function (d) {
+      if (d.error) { toast(d.error, true); return; }
+      toast("triggered \u2192 instance " + d.instanceId);
+      showTriggers();
+    })
+    .catch(function (e) { toast("fire failed: " + e, true); });
+}
+function removeTrig(id) {
+  if (!confirm("Delete trigger " + id + "?")) return;
+  fetch("/api/triggers/" + encodeURIComponent(id), { method: "DELETE" })
+    .then(function (r) { return r.json(); })
+    .then(function (d) {
+      if (d.error) { toast(d.error, true); return; }
+      toast("trigger deleted");
+      showTriggers();
+    })
+    .catch(function (e) { toast("delete failed: " + e, true); });
+}
+function debtRunNow(runId, triggerId) {
+  // Resolve a debt: fire immediately, then dismiss the missed record (it has been acted on)
+  fetch("/api/triggers/" + encodeURIComponent(triggerId) + "/fire", { method: "POST" })
+    .then(function (r) { return r.json(); })
+    .then(function (d) {
+      if (d.error) { toast(d.error, true); return; }
+      toast("triggered \u2192 instance " + d.instanceId);
+      return fetch("/api/triggers/debts/" + encodeURIComponent(runId) + "/dismiss", { method: "POST" });
+    })
+    .then(function () { showTriggers(); })
+    .catch(function (e) { toast("run now failed: " + e, true); });
+}
+function debtDismiss(runId) {
+  fetch("/api/triggers/debts/" + encodeURIComponent(runId) + "/dismiss", { method: "POST" })
+    .then(function () { toast("debt dismissed"); showTriggers(); })
+    .catch(function (e) { toast("dismiss failed: " + e, true); });
+}
+$("btn-trig-add").onclick = function () {
+  var wf = $("trig-wf").value;
+  var expr = $("trig-expr").value.trim();
+  var tz = $("trig-tz").value;
+  if (!wf) { toast("pick a workflow first", true); return; }
+  if (!expr) { toast("enter a cron expression, e.g. 0 9 * * *", true); return; }
+  fetch("/api/triggers", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ workflowId: wf, kind: "cron", expr: expr, tz: tz }),
+  })
+    .then(function (r) { return r.json(); })
+    .then(function (d) {
+      if (d.error) { toast(d.error, true); return; }
+      toast("trigger armed \u2014 next due " + d.next_due_at + " UTC (serve must keep running)");
+      $("trig-expr").value = "";
+      showTriggers();
+    })
+    .catch(function (e) { toast("arm failed: " + e, true); });
+};
+$("btn-triggers").onclick = function () {
+  if ($("view-triggers").classList.contains("hidden")) showTriggers(); else showList();
 };
 
 var EXAMPLE_APPROVAL = {
@@ -1046,10 +1243,11 @@ poll();
 pollTimer = setInterval(poll, 2000);
 updateNotifyBtn();
 
-// hash routing: #editor, #example=<name>, #instance=<id>, #audit
+// hash routing: #editor, #example=<name>, #instance=<id>, #audit, #triggers
 function applyHash() {
   var h = location.hash;
   if (h === "#audit") { showAudit(); return; }
+  if (h === "#triggers") { showTriggers(); return; }
   var ex = h.match(/^#editor&example=(\w+)/) || h.match(/^#example=(\w+)/);
   if (ex) {
     showEditor();

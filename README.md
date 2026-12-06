@@ -37,6 +37,7 @@ node src/cli/cli.ts serve            # → http://127.0.0.1:7788
 - **Fail forward, never re-run side effects**: a failed instance can be **retried from the failed node** — the retry forks a new instance inheriting every completed step (the idempotency gate skips them, so side effects never run twice), the parent stays terminal for audit, and the failed node's params can be edited inline before resuming;
 - **Every action responds**: start / approve / deny / cancel / recover / rerun give toast feedback; validation errors from `/api/run` land inline in the editor;
 - **Audit trail (`#audit`)**: one cross-instance event timeline (newest first) — every finished/failed/waiting instance, every node execution, every approval decision with its reason; click a row to open that instance's drawer;
+- **Triggers (`#triggers`)**: arm a cron schedule against any definition — `0 9 * * *` every day at 09:00, timezone-aware (`Asia/Shanghai` etc.); fires through the same engine path as manual runs (approvals, audit and retries all inherit) while `moventum serve` is running; a schedule missed while serve was closed becomes a **debt banner** in the UI — *Run now* or *Dismiss*, never auto-replayed; trigger events land in the audit trail too;
 - One-click **Recover** for crashed instances; active instances (waiting/running) are never pushed out of the list by old terminal ones; empty states / editor ship a built-in node-type cheat sheet (six built-in nodes); zero dependencies (node:http + vendored CodeMirror, see `src/serve/vendor/`), binds 127.0.0.1 only, works offline.
 
 ## CLI Commands
@@ -50,7 +51,13 @@ node src/cli/cli.ts serve            # → http://127.0.0.1:7788
 | `moventum approve <id> <allow\|deny>` | Resolve HITL and resume execution |
 | `moventum recover <id>` | Instance recovery after crash/kill (unresolved intents routed by the idempotent declaration) |
 | `moventum cancel <id>` | Cooperative cancel: set canceled immediately; stops once the in-flight node completes (no half-applied side effects) |
-| `moventum serve [--port N]` | Start the local WebUI (default 7788, binds 127.0.0.1 only) |
+| `moventum serve [--port N]` | Start the local WebUI (default 7788, binds 127.0.0.1 only) — this process also runs the trigger scheduler |
+| `moventum triggers list` | List triggers (+ missed debts with a resolve hint) |
+| `moventum triggers add <workflowId> --expr "0 9 * * *" [--tz Asia/Shanghai] [--inputs JSON]` | Arm a cron trigger (fired by `moventum serve`) |
+| `moventum triggers enable\|disable <id>` | Arm/disarm (enable re-arms the next due from now) |
+| `moventum triggers show <id>` | Trigger detail + recent runs |
+| `moventum triggers remove <id>` | Delete a trigger |
+| `moventum triggers dismiss <runId>` | Dismiss one missed-run debt |
 
 ## Portable build (Windows, unzip and run)
 
@@ -84,6 +91,7 @@ node scripts/build-portable.mjs   # produces dist/moventum-portable-<version>.zi
 | **Regulator** | `src/regulator/` | Pluggable gates (fail-closed; official provider: nornpass) |
 | **Strike** | `src/strike/` | Instance-level event reporting (queued; failures retry without blocking the engine) |
 | **Tick** | `src/tick/` | Event source adaptation layer (`adapters/` holds official adapters) |
+| **Tempo** | `src/tempo/` | Trigger scheduler (tz-aware cron + missed-debt ledger, lives inside serve) |
 | **Nodes** | `src/nodes/` | Built-in node pack (the six in the table above; hosts can replace all of them) |
 | **CLI** | `src/cli/` | Six commands (including serve); run the whole flow with no code |
 | **Serve** | `src/serve/` | WebUI (zero-dependency single-file HTML, default 127.0.0.1:7788) |

@@ -262,6 +262,10 @@ export function listEvents(db: DB, limit = 100) {
               a.decision AS status, a.node_id, substr(a.reason, 1, 160) AS detail
        FROM approvals a
        JOIN workflow_instances wi ON wi.id = a.instance_id
+       UNION ALL
+       SELECT tr.ts, 'trigger' AS kind, tr.instance_id, tr.workflow_id,
+              tr.status, tr.trigger_id AS node_id, tr.detail
+       FROM trigger_runs tr
      )
      WHERE ts IS NOT NULL
      ORDER BY ts DESC, kind ASC
@@ -368,10 +372,129 @@ export function getApproval(db: DB, instanceId: string) {
   );
 }
 
+// ── Triggers (M-T1: cron) ────────────────────────────────
+/** Trigger id convention follows instance ids: <prefix>-<ts>-<rand>. */
+export function newTriggerId(): string {
+  return `trg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function newTriggerRunId(): string {
+  return `trun-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function insertTrigger(
+  db: DB,
+  trigger: {
+    id: string;
+    kind: string;
+    workflow_id: string;
+    spec: string;
+    enabled?: number;
+    inputs?: string | null;
+    next_due_at?: string;
+  },
+) {
+  run(
+    db,
+    `INSERT INTO triggers (id, kind, workflow_id, spec, enabled, inputs, next_due_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [
+      trigger.id,
+      trigger.kind,
+      trigger.workflow_id,
+      trigger.spec,
+      trigger.enabled ?? 1,
+      trigger.inputs ?? null,
+      trigger.next_due_at ?? null,
+    ],
+  );
+}
+
+export function listTriggers(db: DB) {
+  return all(db, "SELECT * FROM triggers ORDER BY created_at DESC, id DESC");
+}
+
+export function getTrigger(db: DB, id: string) {
+  return get(db, "SELECT * FROM triggers WHERE id = ?", [id]);
+}
+
+export function listEnabledTriggers(db: DB) {
+  return all(db, "SELECT * FROM triggers WHERE enabled = 1 ORDER BY id");
+}
+
+export function deleteTrigger(db: DB, id: string) {
+  return run(db, "DELETE FROM triggers WHERE id = ?", [id]);
+}
+
+export function setTriggerEnabled(db: DB, id: string, enabled: boolean) {
+  return run(db, "UPDATE triggers SET enabled = ? WHERE id = ?", [enabled ? 1 : 0, id]);
+}
+
+/** Advance the schedule after a fire/miss bookkeeping (both columns optional). */
+export function updateTriggerSchedule(
+  db: DB,
+  id: string,
+  stamps: { last_fired_at?: string; next_due_at?: string | null },
+) {
+  const sets: string[] = [];
+  const args: Array<string | null> = [];
+  if (stamps.last_fired_at !== undefined) { sets.push("last_fired_at = ?"); args.push(stamps.last_fired_at); }
+  if (stamps.next_due_at !== undefined) { sets.push("next_due_at = ?"); args.push(stamps.next_due_at); }
+  if (sets.length === 0) return;
+  args.push(id);
+  run(db, `UPDATE triggers SET ${sets.join(", ")} WHERE id = ?`, args);
+}
+
+export function insertTriggerRun(
+  db: DB,
+  runRec: {
+    id: string;
+    trigger_id: string;
+    workflow_id: string;
+    status: "fired" | "missed" | "error";
+    detail?: string;
+    instance_id?: string;
+  },
+) {
+  run(
+    db,
+    `INSERT INTO trigger_runs (id, trigger_id, workflow_id, status, detail, instance_id)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [
+      runRec.id,
+      runRec.trigger_id,
+      runRec.workflow_id,
+      runRec.status,
+      runRec.detail ?? null,
+      runRec.instance_id ?? null,
+    ],
+  );
+}
+
+/** Undismissed missed runs (WebUI debt banner / CLI triggers list marker). */
+export function listOpenMissedRuns(db: DB) {
+  return all(db, "SELECT * FROM trigger_runs WHERE status = 'missed' AND dismissed = 0 ORDER BY ts DESC");
+}
+
+export function dismissTriggerRun(db: DB, id: string) {
+  return run(db, "UPDATE trigger_runs SET dismissed = 1 WHERE id = ?", [id]);
+}
+
+/** All runs of one trigger (CLI show / future UI detail). */
+export function listTriggerRuns(db: DB, triggerId: string, limit = 20) {
+  return all(db, "SELECT * FROM trigger_runs WHERE trigger_id = ? ORDER BY ts DESC, id DESC LIMIT ?", [
+    triggerId,
+    limit,
+  ]);
+}
+
 // ── Test helpers ─────────────────────────────────────────
 export function clearAll(db: DB) {
+  // Child tables before parents (triggers → definitions, instances → definitions)
   run(db, "DELETE FROM approvals");
   run(db, "DELETE FROM node_executions");
+  run(db, "DELETE FROM trigger_runs");
+  run(db, "DELETE FROM triggers");
   run(db, "DELETE FROM workflow_instances");
   run(db, "DELETE FROM workflow_definitions");
 }

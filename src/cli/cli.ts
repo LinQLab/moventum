@@ -17,8 +17,26 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { createCliEngine } from "../runtime.ts";
-import { initBarrel, upsertDefinition, listInstances, getNodeExecutions, getInstance, getDefinition } from "../barrel/repository.ts";
+import {
+  initBarrel,
+  upsertDefinition,
+  listInstances,
+  getNodeExecutions,
+  getInstance,
+  getDefinition,
+  insertTrigger,
+  listTriggers,
+  getTrigger,
+  deleteTrigger,
+  setTriggerEnabled,
+  listTriggerRuns,
+  newTriggerId,
+  listOpenMissedRuns,
+  dismissTriggerRun,
+  updateTriggerSchedule,
+} from "../barrel/repository.ts";
 import { validateDefinition } from "../train/validate.ts";
+import { parseCron, nextDue, assertValidTz, toSqliteTs } from "../tempo/cron.ts";
 import type { TrainDefinition, WorkflowInstance } from "../train/types.ts";
 
 // ── Symbols and formatting ───────────────────────────────
@@ -192,6 +210,107 @@ export async function cmdCancel(
   return renderInstanceOutcome(instance);
 }
 
+// ── cmd: triggers (M-T1 cron) ────────────────────────────
+/**
+ * Trigger management. The scheduler loop runs inside `moventum serve` (D-T1) — CLI only
+ * creates/removes/arms triggers in the Barrel. `triggers list` also surfaces missed debts.
+ */
+export function cmdTriggersList(db: ReturnType<typeof initBarrel>): string {
+  const rows = listTriggers(db);
+  if (rows.length === 0) return "(no triggers — add one: moventum triggers add <workflowId> --expr \"0 9 * * *\")";
+  const debts = listOpenMissedRuns(db);
+  const lines = rows.map((t) => {
+    const state = t.enabled ? "on " : "off";
+    return `${state} ${t.id}  ${t.kind}  ${t.workflow_id}  ${t.spec}  next=${t.next_due_at ?? "—"}`;
+  });
+  if (debts.length > 0) {
+    lines.push("", `  ⚠ ${debts.length} missed schedule(s) recorded while serve was closed:`);
+    for (const d of debts) lines.push(`    ${d.ts}  ${d.trigger_id}  (${d.workflow_id})  → resolve via webui or "moventum triggers fire ${d.trigger_id}"`);
+  }
+  return lines.join("\n");
+}
+
+export function cmdTriggersAdd(
+  db: ReturnType<typeof initBarrel>,
+  workflowId: string,
+  opts: { expr?: string; tz?: string; inputs?: string },
+): string {
+  if (!opts.expr) throw new Error("usage: moventum triggers add <workflowId> --expr \"0 9 * * *\" [--tz Asia/Shanghai] [--inputs '{}']");
+  if (!getDefinition(db, workflowId)) throw new Error(`workflow definition not found: ${workflowId} (run it once first: moventum run <workflow.json>)`);
+  let parsed;
+  try {
+    parsed = parseCron(opts.expr);
+  } catch (err) {
+    throw new Error(err instanceof Error ? err.message : String(err));
+  }
+  const tz = opts.tz ?? "UTC";
+  try {
+    assertValidTz(tz);
+  } catch {
+    throw new Error(`unknown timezone: ${tz}`);
+  }
+  const due = nextDue(parsed, Date.now(), tz);
+  if (due === null) throw new Error("expression never fires within 366 days");
+  if (opts.inputs) JSON.parse(opts.inputs); // fail fast on malformed JSON
+  const id = newTriggerId();
+  insertTrigger(db, {
+    id,
+    kind: "cron",
+    workflow_id: workflowId,
+    spec: JSON.stringify({ expr: opts.expr, tz }),
+    inputs: opts.inputs ?? null,
+    next_due_at: toSqliteTs(due),
+  });
+  return `✓ trigger ${id} armed  (${opts.expr} @ ${tz})  next=${toSqliteTs(due)}  (requires "moventum serve" to be running)`;
+}
+
+export function cmdTriggersRemove(db: ReturnType<typeof initBarrel>, id: string): string {
+  if (!getTrigger(db, id)) throw new Error(`trigger not found: ${id}`);
+  deleteTrigger(db, id);
+  return `✓ removed ${id}`;
+}
+
+export function cmdTriggersSetEnabled(db: ReturnType<typeof initBarrel>, id: string, enabled: boolean): string {
+  const trg = getTrigger(db, id);
+  if (!trg) throw new Error(`trigger not found: ${id}`);
+  setTriggerEnabled(db, id, enabled);
+  if (enabled) {
+    // Re-arm from now on enable (same semantics as the API): a stale past next_due_at would
+    // otherwise fire immediately or record a debt on next serve start.
+    try {
+      const spec = JSON.parse(String(trg.spec)) as { expr: string; tz?: string };
+      const due = nextDue(parseCron(spec.expr), Date.now(), spec.tz ?? "UTC");
+      updateTriggerSchedule(db, id, { next_due_at: due !== null ? toSqliteTs(due) : null });
+    } catch {
+      updateTriggerSchedule(db, id, { next_due_at: null });
+    }
+  }
+  return `✓ ${id} ${enabled ? "enabled (next due re-armed from now)" : "disabled"}`;
+}
+
+export function cmdTriggersShow(db: ReturnType<typeof initBarrel>, id: string): string {
+  const trg = getTrigger(db, id);
+  if (!trg) throw new Error(`trigger not found: ${id}`);
+  const runs = listTriggerRuns(db, id, 10);
+  const lines = [
+    `${trg.enabled ? "on " : "off"} ${trg.id}  ${trg.kind}`,
+    `  workflow: ${trg.workflow_id}`,
+    `  spec:     ${trg.spec}`,
+    `  inputs:   ${trg.inputs ?? "—"}`,
+    `  next due: ${trg.next_due_at ?? "—"}   last fired: ${trg.last_fired_at ?? "never"}`,
+  ];
+  if (runs.length > 0) {
+    lines.push("  recent runs:");
+    for (const r of runs) lines.push(`    ${r.ts}  [${r.status}]${r.instance_id ? `  ${r.instance_id}` : ""}${r.detail ? `  ${r.detail}` : ""}`);
+  }
+  return lines.join("\n");
+}
+
+export function cmdTriggersDismiss(db: ReturnType<typeof initBarrel>, runId: string): string {
+  dismissTriggerRun(db, runId);
+  return `✓ dismissed ${runId}`;
+}
+
 // ── main: parse + dispatch ───────────────────────────────
 export async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
@@ -246,6 +365,54 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
 
+    if (command === "triggers") {
+      const sub = rest[0];
+      const subRest = rest.slice(1);
+      if (sub === "list") {
+        console.log(cmdTriggersList(db));
+        return 0;
+      }
+      if (sub === "add") {
+        const workflowId = subRest[0];
+        if (!workflowId) throw new Error("usage: moventum triggers add <workflowId> --expr \"0 9 * * *\" [--tz Asia/Shanghai] [--inputs '{}']");
+        const parsed = parseArgs({
+          args: subRest.slice(1),
+          options: {
+            expr: { type: "string" },
+            tz: { type: "string" },
+            inputs: { type: "string" },
+          },
+        });
+        console.log(cmdTriggersAdd(db, workflowId, {
+          expr: parsed.values.expr,
+          tz: parsed.values.tz,
+          inputs: parsed.values.inputs,
+        }));
+        return 0;
+      }
+      if (sub === "remove") {
+        if (!subRest[0]) throw new Error("usage: moventum triggers remove <triggerId>");
+        console.log(cmdTriggersRemove(db, subRest[0]));
+        return 0;
+      }
+      if (sub === "enable" || sub === "disable") {
+        if (!subRest[0]) throw new Error(`usage: moventum triggers ${sub} <triggerId>`);
+        console.log(cmdTriggersSetEnabled(db, subRest[0], sub === "enable"));
+        return 0;
+      }
+      if (sub === "show") {
+        if (!subRest[0]) throw new Error("usage: moventum triggers show <triggerId>");
+        console.log(cmdTriggersShow(db, subRest[0]));
+        return 0;
+      }
+      if (sub === "dismiss") {
+        if (!subRest[0]) throw new Error("usage: moventum triggers dismiss <runId>");
+        console.log(cmdTriggersDismiss(db, subRest[0]));
+        return 0;
+      }
+      throw new Error("usage: moventum triggers <list|add|remove|enable|disable|show|dismiss>");
+    }
+
     if (command === "serve") {
       const parsed = parseArgs({
         args: rest,
@@ -266,7 +433,14 @@ usage:
   moventum approve <instanceId> <allow|deny> resolve HITL approval and resume
   moventum recover <instanceId>              recover a crashed/killed instance
   moventum cancel <instanceId>               cancel cooperatively (stops at next node boundary)
-  moventum serve [--port N]                  start local webui (default port 7788)`);
+  moventum serve [--port N]                  start local webui (default port 7788)
+  moventum triggers list                     list triggers (+ missed debts)
+  moventum triggers add <workflowId> --expr "0 9 * * *" [--tz Asia/Shanghai] [--inputs JSON]
+                                             arm a cron trigger (fired by "moventum serve")
+  moventum triggers remove <triggerId>       delete a trigger
+  moventum triggers enable|disable <id>      arm/disarm (enable re-arms from now)
+  moventum triggers show <triggerId>         trigger detail + recent runs
+  moventum triggers dismiss <runId>          dismiss one missed-run debt`);
     return command ? 2 : 0;
   } catch (err) {
     console.error(`error: ${err instanceof Error ? err.message : String(err)}`);

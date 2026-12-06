@@ -14,6 +14,13 @@
  *   GET  /api/definitions/:id         One definition with its parsed workflow JSON
  *   GET  /api/events?limit=N          Global audit trail (instance + node + approval events, newest first)
  *   GET  /api/templates               Scenario template library (bundled .workflow.json files + doc summary)
+ *   GET  /api/triggers                Trigger list (with workflow names + open missed debts)
+ *   POST /api/triggers                { workflowId, expr, tz?, inputs? } create a cron trigger
+ *   POST /api/triggers/:id/fire       Fire immediately (manual run / debt resolution)
+ *   POST /api/triggers/:id/enable     Enable (recomputes next due from now)
+ *   POST /api/triggers/:id/disable    Disable
+ *   POST /api/triggers/debts/:runId/dismiss   Dismiss one missed-run debt
+ *   DELETE /api/triggers/:id          Delete a trigger
  *   POST /api/run                     { workflow: <TrainDefinition> } import and execute
  *   POST /api/validate                { workflow: <TrainDefinition> } → { valid, errors } (no side effects)
  */
@@ -32,9 +39,21 @@ import {
   getInstance,
   getDefinition,
   listEvents,
+  insertTrigger,
+  listTriggers,
+  getTrigger,
+  deleteTrigger,
+  setTriggerEnabled,
+  listOpenMissedRuns,
+  dismissTriggerRun,
+  listTriggerRuns,
+  newTriggerId,
+  updateTriggerSchedule,
 } from "../barrel/repository.ts";
 import { createCliEngine } from "../runtime.ts";
 import { validateDefinition } from "../train/validate.ts";
+import { parseCron, nextDue, assertValidTz, toSqliteTs } from "../tempo/cron.ts";
+import { startScheduler, fireTriggerNow, type SchedulerHandle } from "../tempo/scheduler.ts";
 import type { TrainDefinition, WorkflowInstance } from "../train/types.ts";
 
 const UI_PATH = join(dirname(fileURLToPath(import.meta.url)), "ui.html");
@@ -75,6 +94,9 @@ export function startServe(options: ServeOptions = {}): Promise<ServeHandle> {
 
   const db = initBarrel();
   const engine = createCliEngine(db);
+
+  // Trigger scheduler lives in this process (D-T1): fires due cron triggers, records missed debts.
+  const scheduler: SchedulerHandle = startScheduler({ db, engine });
 
   /** Approval reason for waiting instances (from the current node's params.reason; null otherwise) */
   function approvalReason(row: Record<string, unknown>): string | null {
@@ -288,6 +310,125 @@ export function startServe(options: ServeOptions = {}): Promise<ServeHandle> {
         return;
       }
 
+      // ── /api/triggers ─────────────────────────────
+      // Trigger management (M-T1 cron). Creation validates the expression and tz up front and
+      // precomputes next_due_at; the scheduler loop in this process does the actual firing.
+      if (req.method === "GET" && path === "/api/triggers") {
+        const nameById = new Map(listDefinitions(db).map((d) => [String(d.id), String(d.name)]));
+        const triggers = listTriggers(db).map((t) => ({
+          ...t,
+          workflow_name: nameById.get(String(t.workflow_id)) ?? String(t.workflow_id),
+          runs: listTriggerRuns(db, String(t.id), 5),
+        }));
+        json(res, 200, { triggers, debts: listOpenMissedRuns(db) });
+        return;
+      }
+
+      if (req.method === "POST" && path === "/api/triggers") {
+        const body = JSON.parse((await readBody(req)) || "{}") as {
+          workflowId?: string;
+          kind?: string;
+          expr?: string;
+          tz?: string;
+          inputs?: Record<string, unknown>;
+        };
+        const workflowId = body.workflowId;
+        if (!workflowId || body.kind !== undefined && body.kind !== "cron") {
+          json(res, 400, { error: "body must be { workflowId, expr, tz?, inputs? } (kind defaults to cron)" });
+          return;
+        }
+        if (!getDefinition(db, workflowId)) {
+          json(res, 404, { error: `workflow definition not found: ${workflowId}` });
+          return;
+        }
+        if (typeof body.expr !== "string") {
+          json(res, 400, { error: "expr (5-field cron) is required" });
+          return;
+        }
+        let parsed;
+        try {
+          parsed = parseCron(body.expr);
+        } catch (err) {
+          json(res, 400, { error: err instanceof Error ? err.message : String(err) });
+          return;
+        }
+        const tz = body.tz ?? "UTC";
+        try {
+          assertValidTz(tz);
+        } catch {
+          json(res, 400, { error: `unknown timezone: ${tz}` });
+          return;
+        }
+        const due = nextDue(parsed, Date.now(), tz);
+        if (due === null) {
+          json(res, 400, { error: "expression never fires within 366 days (check day-of-month/month combination)" });
+          return;
+        }
+        const id = newTriggerId();
+        insertTrigger(db, {
+          id,
+          kind: "cron",
+          workflow_id: workflowId,
+          spec: JSON.stringify({ expr: body.expr, tz }),
+          inputs: body.inputs && typeof body.inputs === "object" ? JSON.stringify(body.inputs) : null,
+          next_due_at: toSqliteTs(due),
+        });
+        json(res, 200, { id, next_due_at: toSqliteTs(due) });
+        return;
+      }
+
+      // /api/triggers/:id[/fire|/enable|/disable] and /api/triggers/debts/:runId/dismiss
+      const tm = path.match(/^\/api\/triggers\/(debts\/)?([^/]+)(\/(fire|enable|disable|dismiss))?$/);
+      if (req.method === "POST" && tm) {
+        const isDebt = tm[1] === "debts/";
+        const id = decodeURIComponent(tm[2]);
+        const action = tm[4];
+
+        if (isDebt) {
+          if (action !== "dismiss") { json(res, 404, { error: "not found" }); return; }
+          dismissTriggerRun(db, id);
+          json(res, 200, { dismissed: id });
+          return;
+        }
+
+        if (action === "fire") {
+          const result = fireTriggerNow({ db, engine }, id);
+          if (result.error) { json(res, 400, { error: result.error }); return; }
+          json(res, 200, { instanceId: result.instanceId });
+          return;
+        }
+        if (action === "enable" || action === "disable") {
+          const trg = getTrigger(db, id);
+          if (!trg) { json(res, 404, { error: `trigger not found: ${id}` }); return; }
+          const enabling = action === "enable";
+          setTriggerEnabled(db, id, enabling);
+          if (enabling) {
+            // Re-arm from now on enable: a stale past next_due_at would fire immediately on the
+            // next tick (or record a debt after restart) — the human pressing "enable" means "from now".
+            try {
+              const spec = JSON.parse(String(trg.spec)) as { expr: string; tz?: string };
+              const due = nextDue(parseCron(spec.expr), Date.now(), spec.tz ?? "UTC");
+              updateTriggerSchedule(db, id, { next_due_at: due !== null ? toSqliteTs(due) : null });
+            } catch {
+              updateTriggerSchedule(db, id, { next_due_at: null });
+            }
+          }
+          json(res, 200, { id, enabled: enabling });
+          return;
+        }
+        json(res, 404, { error: "not found" });
+        return;
+      }
+
+      const tdm = path.match(/^\/api\/triggers\/([^/]+)$/);
+      if (req.method === "DELETE" && tdm) {
+        const id = decodeURIComponent(tdm[1]);
+        if (!getTrigger(db, id)) { json(res, 404, { error: `trigger not found: ${id}` }); return; }
+        deleteTrigger(db, id);
+        json(res, 200, { deleted: id });
+        return;
+      }
+
       // ── POST /api/validate ────────────────────────
       // Side-effect-free validation for the editor: same validator as /api/run, structured errors back.
       if (req.method === "POST" && path === "/api/validate") {
@@ -347,6 +488,7 @@ export function startServe(options: ServeOptions = {}): Promise<ServeHandle> {
         port,
         close: () =>
           new Promise<void>((resolveClose) => {
+            scheduler.stop();
             db.close();
             server.close(() => resolveClose());
           }),

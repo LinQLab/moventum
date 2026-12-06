@@ -55,3 +55,33 @@ CREATE INDEX IF NOT EXISTS idx_instances_workflow ON workflow_instances(workflow
 CREATE INDEX IF NOT EXISTS idx_instances_status ON workflow_instances(status);
 CREATE INDEX IF NOT EXISTS idx_executions_instance ON node_executions(instance_id);
 CREATE INDEX IF NOT EXISTS idx_approvals_instance ON approvals(instance_id);
+
+-- Triggers (M-T1: cron). spec JSON is kind-specific: cron → { "expr": "0 9 * * *", "tz": "Asia/Shanghai" }.
+-- next_due_at is precomputed at create/enable/fire time; the serve-side scheduler loop only compares strings.
+CREATE TABLE IF NOT EXISTS triggers (
+  id            TEXT PRIMARY KEY,
+  kind          TEXT NOT NULL,             -- 'cron' | 'webhook' | 'file' (only cron in M-T1)
+  workflow_id   TEXT NOT NULL REFERENCES workflow_definitions(id),
+  spec          TEXT NOT NULL,             -- JSON: kind-specific parameters
+  enabled       INTEGER NOT NULL DEFAULT 1,
+  inputs        TEXT,                      -- JSON: passed to the instance on fire
+  created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+  last_fired_at TEXT,
+  next_due_at   TEXT                       -- cron only, SQLite datetime format (UTC)
+);
+
+-- Trigger run ledger: fired (instance launched), missed (serve was closed, debt recorded for a human
+-- decision — never auto-replayed), error (fire failed; never silent). Also feeds /api/events (4th source).
+CREATE TABLE IF NOT EXISTS trigger_runs (
+  id          TEXT PRIMARY KEY,
+  trigger_id  TEXT NOT NULL,
+  workflow_id TEXT NOT NULL,
+  status      TEXT NOT NULL,               -- 'fired' | 'missed' | 'error'
+  detail      TEXT,
+  instance_id TEXT,
+  ts          TEXT NOT NULL DEFAULT (datetime('now')),
+  dismissed   INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_trigger_runs_trigger ON trigger_runs(trigger_id);
+CREATE INDEX IF NOT EXISTS idx_trigger_runs_status ON trigger_runs(status);
