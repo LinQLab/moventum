@@ -17,7 +17,7 @@
   ],
   "scripts": {
     "init:barrel": "node scripts/init-barrel.mjs",
-    "test": "node tests/barrel-test.mjs && node tests/train-test.mjs && node tests/state-test.mjs && node tests/engine-test.mjs && node tests/idempotency-test.mjs && node tests/tick-test.mjs && node tests/tempo-test.mjs && node tests/regulator-test.mjs && node tests/strike-test.mjs && node tests/cli-test.mjs && node tests/serve-test.mjs",
+    "test": "node tests/barrel-test.mjs && node tests/train-test.mjs && node tests/state-test.mjs && node tests/engine-test.mjs && node tests/idempotency-test.mjs && node tests/tick-test.mjs && node tests/dewpoint-adapter-test.mjs && node tests/tempo-test.mjs && node tests/regulator-test.mjs && node tests/strike-test.mjs && node tests/cli-test.mjs && node tests/serve-test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
