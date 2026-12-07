@@ -6,6 +6,14 @@ All notable changes to Moventum are documented here. Format based on
 ## [Unreleased]
 
 ### Added
+- **Official dewpoint adapter** (`src/tick/adapters/dewpoint/`) — subscribes to the dewpoint
+  `/v1/chat` SSE stream (`id: <seq>` + `data: <JSON>` frames) and translates it into HostEvents
+  for the TickSubscriber. First connect starts a new run (`{ messages }`) or resumes an existing
+  one (`{ resumeRunId, lastEventId }`); the runId is captured from event envelopes, reconnects
+  carry `Last-Event-ID` and resume with zero frame loss (server-side per-subscriber dedup);
+  `[DONE]` ends the loop cleanly, 4xx stops fail-closed (no retry against a vanished run),
+  network errors/5xx reconnect with exponential backoff. Injectable fetch/sleep for tests
+  (mock SSE server: 6 cases incl. mid-stream drop → gap-fill).
 - **Webhook triggers (M-T2)** — arming generates a secret-token URL (`POST /api/hooks/whk-…`);
   the JSON body (≤1 MiB) becomes the instance's top-level inputs; unknown or disabled tokens are
   indistinguishable from no route (404); oversized bodies get 413.

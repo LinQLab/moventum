@@ -116,7 +116,7 @@ registerHandler("my.action.custom", async (node, ctx) => ({ ... })); // custom n
 ```
 
 - The engine only knows contracts: node handlers, the `GateProvider` gate, the `HostEvent` envelope — host/platform differences all live at the boundary layer;
-- `src/tick/adapters/` holds official adapters (first: the dewpoint protocol); other platforms implement their own against the contract.
+- `src/tick/adapters/` holds official adapters (first: the dewpoint protocol — implemented, see `adapters/dewpoint/`); other platforms implement their own against the contract.
 
 ## Positioning statement
 

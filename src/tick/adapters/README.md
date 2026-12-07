@@ -4,7 +4,7 @@ Adapters translate concrete platform event streams into Moventum `HostEvent` env
 
 | Adapter | Status | Notes |
 |--------|------|------|
-| `dewpoint/` | planned (next step) | dewpoint `/v1/chat` SSE protocol: SSE frames → HostEvent, reconnects carry Last-Event-ID (dewpoint natively supports `seq` resumption) |
+| `dewpoint/` | **official** | dewpoint `/v1/chat` SSE protocol: `id: <seq>` + `data: <JSON>` frames → HostEvent; reconnects carry Last-Event-ID + `{ resumeRunId, lastEventId }` (dewpoint natively supports `seq` resumption); 4xx fail-closed stop, network/5xx reconnect with exponential backoff; `[DONE]` ends the loop cleanly |
 | (your platform) | contributions welcome | Any event stream: agent platforms, CI, script runtimes |
 
 ## Implementation contract
