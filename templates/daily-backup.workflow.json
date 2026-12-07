@@ -21,6 +21,12 @@
         "command": "robocopy \"C:/temp/demo-project\" \"C:/backups/moventum-demo\" /E /NFL /NDL /NJH & echo done",
         "timeoutMs": 120000
       },
+      "retry": {
+        "maxAttempts": 3,
+        "backoffMs": 2000,
+        "backoffMultiplier": 2,
+        "retryOn": []
+      },
       "next": ["verify"]
     },
     {

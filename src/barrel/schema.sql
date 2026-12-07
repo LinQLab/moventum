@@ -56,18 +56,23 @@ CREATE INDEX IF NOT EXISTS idx_instances_status ON workflow_instances(status);
 CREATE INDEX IF NOT EXISTS idx_executions_instance ON node_executions(instance_id);
 CREATE INDEX IF NOT EXISTS idx_approvals_instance ON approvals(instance_id);
 
--- Triggers (M-T1: cron). spec JSON is kind-specific: cron → { "expr": "0 9 * * *", "tz": "Asia/Shanghai" }.
+-- Triggers (M-T1 cron, M-T2 webhook, M-T3 file-watch). spec JSON is kind-specific:
+--   cron → { "expr": "0 9 * * *", "tz": "Asia/Shanghai" }
+--   webhook → { "token": "whk-..." }          (fired by POST /api/hooks/<token>)
+--   file → { "path": "...", "debounceMs": 500 } (fired when stat fingerprint changes)
 -- next_due_at is precomputed at create/enable/fire time; the serve-side scheduler loop only compares strings.
+-- state is scheduler-private (file-watch fingerprint / debounce bookkeeping), never exposed via the API.
 CREATE TABLE IF NOT EXISTS triggers (
   id            TEXT PRIMARY KEY,
-  kind          TEXT NOT NULL,             -- 'cron' | 'webhook' | 'file' (only cron in M-T1)
+  kind          TEXT NOT NULL,             -- 'cron' | 'webhook' | 'file'
   workflow_id   TEXT NOT NULL REFERENCES workflow_definitions(id),
   spec          TEXT NOT NULL,             -- JSON: kind-specific parameters
   enabled       INTEGER NOT NULL DEFAULT 1,
   inputs        TEXT,                      -- JSON: passed to the instance on fire
   created_at    TEXT NOT NULL DEFAULT (datetime('now')),
   last_fired_at TEXT,
-  next_due_at   TEXT                       -- cron only, SQLite datetime format (UTC)
+  next_due_at   TEXT,                      -- cron only, SQLite datetime format (UTC)
+  state         TEXT                       -- JSON: scheduler-private state (file-watch fingerprint)
 );
 
 -- Trigger run ledger: fired (instance launched), missed (serve was closed, debt recorded for a human

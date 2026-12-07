@@ -497,3 +497,106 @@ describe("Cooperative cancel (write-ahead + node boundary checks)", () => {
     await assert.rejects(() => engine.cancel("no-such-instance"), /not found/);
   });
 });
+
+// ── Node-level retry policy (RetryPolicy consumption) ────
+describe("Node-level retry policy", () => {
+  // dedicated handler + dedicated engine with an injectable sleep (never really wait in tests)
+  registerHandler("train.action.flaky", async (node) => {
+    const state = flakyState.get(node.params.key);
+    const n = (state.fails ?? 0);
+    if (n > 0) {
+      state.fails = n - 1;
+      return { nodeId: node.id, status: "error", output: { error: state.msg ?? "boom" }, durationMs: 1, timestamp: new Date().toISOString() };
+    }
+    return { nodeId: node.id, status: "success", output: { ok: true }, durationMs: 1, timestamp: new Date().toISOString() };
+  });
+  const flakyState = new Map(); // key → { fails, msg }
+
+  function retryEngine(sleepLog) {
+    return new MoventumEngine(db, { sleep: async (ms) => { sleepLog.push(ms); } });
+  }
+
+  function retryDef(id, retry, fails, msg) {
+    flakyState.set(id, { fails, msg });
+    return {
+      id, name: id, version: "1.0.0",
+      nodes: [{ id: asTrainId("n1"), type: "train.action.flaky", name: "N1", params: { key: id }, ...(retry ? { retry } : {}) }],
+      entryNodeId: asTrainId("n1"),
+      settings: { allowAutoApprove: false, persistTrace: true, nornpassGate: false },
+    };
+  }
+
+  test("retry succeeds on second attempt; error history + backoff visible", async () => {
+    clearAll(db);
+    const sleepLog = [];
+    const eng = retryEngine(sleepLog);
+    const def = retryDef("wf-retry-ok", { maxAttempts: 3, backoffMs: 50, backoffMultiplier: 2, retryOn: [] }, 1);
+    insertDefinition(db, { id: def.id, name: def.name, definition: JSON.stringify(def) });
+    eng.registerDefinition(def);
+
+    const inst = eng.createInstance("wf-retry-ok", {});
+    const result = await eng.run(inst);
+    assert.equal(result.status, "success");
+
+    const execs = getNodeExecutions(db, inst);
+    assert.equal(execs.length, 2, "attempt-1 error record stays in history");
+    assert.equal(execs[0].attempt, 1);
+    assert.equal(execs[0].status, "error");
+    assert.equal(execs[1].attempt, 2);
+    assert.equal(execs[1].status, "success");
+    assert.deepEqual(sleepLog, [50], "backoff = backoffMs * multiplier^(attempt-1)");
+  });
+
+  test("attempts exhausted → instance error with all attempt records", async () => {
+    clearAll(db);
+    const sleepLog = [];
+    const eng = retryEngine(sleepLog);
+    const def = retryDef("wf-retry-out", { maxAttempts: 3, backoffMs: 10, backoffMultiplier: 1, retryOn: [] }, 99);
+    insertDefinition(db, { id: def.id, name: def.name, definition: JSON.stringify(def) });
+    eng.registerDefinition(def);
+
+    const inst = eng.createInstance("wf-retry-out", {});
+    const result = await eng.run(inst);
+    assert.equal(result.status, "error");
+    assert.equal(result.error.code, "NODE_ERROR");
+
+    const execs = getNodeExecutions(db, inst);
+    assert.equal(execs.length, 3, "one record per attempt (maxAttempts honored)");
+    assert.deepEqual(execs.map((e) => e.attempt), [1, 2, 3]);
+    assert.deepEqual(sleepLog, [10, 10], "backoff between attempts, none after the last");
+  });
+
+  test("retryOn mismatch → no retry at all", async () => {
+    clearAll(db);
+    const eng = retryEngine([]);
+    const def = retryDef("wf-retry-skip", { maxAttempts: 5, backoffMs: 5, backoffMultiplier: 1, retryOn: ["timeout"] }, 99, "intentional failure");
+    insertDefinition(db, { id: def.id, name: def.name, definition: JSON.stringify(def) });
+    eng.registerDefinition(def);
+
+    const inst = eng.createInstance("wf-retry-skip", {});
+    const result = await eng.run(inst);
+    assert.equal(result.status, "error");
+    assert.equal(getNodeExecutions(db, inst).length, 1, "error not matching retryOn is never retried");
+  });
+
+  test("no retry policy → single attempt (legacy behavior)", async () => {
+    clearAll(db);
+    const eng = retryEngine([]);
+    const def = retryDef("wf-retry-none", undefined, 99);
+    insertDefinition(db, { id: def.id, name: def.name, definition: JSON.stringify(def) });
+    eng.registerDefinition(def);
+
+    const inst = eng.createInstance("wf-retry-none", {});
+    const result = await eng.run(inst);
+    assert.equal(result.status, "error");
+    assert.equal(getNodeExecutions(db, inst).length, 1);
+  });
+
+  test("matchesRetryOn: empty retries all, keywords match case-insensitively", async () => {
+    const { matchesRetryOn } = await import("../src/escapement/engine.ts");
+    assert.equal(matchesRetryOn([], "any error"), true);
+    // substring semantics: "etimedout".includes("timedout") — users write the keyword they see in logs
+    assert.equal(matchesRetryOn(["timedout"], "Error: connect ETIMEDOUT"), true);
+    assert.equal(matchesRetryOn(["timeout"], "EISDIR: illegal operation"), false);
+  });
+});

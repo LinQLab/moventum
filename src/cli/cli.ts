@@ -15,6 +15,7 @@
  */
 
 import { readFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
 import { createCliEngine } from "../runtime.ts";
 import {
@@ -237,35 +238,65 @@ export function cmdTriggersList(db: ReturnType<typeof initBarrel>): string {
 export function cmdTriggersAdd(
   db: ReturnType<typeof initBarrel>,
   workflowId: string,
-  opts: { expr?: string; tz?: string; inputs?: string },
+  opts: { kind?: string; expr?: string; tz?: string; path?: string; debounceMs?: string; inputs?: string },
 ): string {
-  if (!opts.expr) throw new Error("usage: moventum triggers add <workflowId> --expr \"0 9 * * *\" [--tz Asia/Shanghai] [--inputs '{}']");
   if (!getDefinition(db, workflowId)) throw new Error(`workflow definition not found: ${workflowId} (run it once first: moventum run <workflow.json>)`);
-  let parsed;
-  try {
-    parsed = parseCron(opts.expr);
-  } catch (err) {
-    throw new Error(err instanceof Error ? err.message : String(err));
-  }
-  const tz = opts.tz ?? "UTC";
-  try {
-    assertValidTz(tz);
-  } catch {
-    throw new Error(`unknown timezone: ${tz}`);
-  }
-  const due = nextDue(parsed, Date.now(), tz);
-  if (due === null) throw new Error("expression never fires within 366 days");
+  const kind = opts.kind ?? "cron";
+  if (!["cron", "webhook", "file"].includes(kind)) throw new Error(`unknown trigger kind: ${kind} (cron | webhook | file)`);
   if (opts.inputs) JSON.parse(opts.inputs); // fail fast on malformed JSON
   const id = newTriggerId();
+
+  if (kind === "cron") {
+    if (!opts.expr) throw new Error("usage: moventum triggers add <workflowId> --expr \"0 9 * * *\" [--tz Asia/Shanghai] [--inputs '{}']");
+    let parsed;
+    try {
+      parsed = parseCron(opts.expr);
+    } catch (err) {
+      throw new Error(err instanceof Error ? err.message : String(err));
+    }
+    const tz = opts.tz ?? "UTC";
+    try {
+      assertValidTz(tz);
+    } catch {
+      throw new Error(`unknown timezone: ${tz}`);
+    }
+    const due = nextDue(parsed, Date.now(), tz);
+    if (due === null) throw new Error("expression never fires within 366 days");
+    insertTrigger(db, {
+      id,
+      kind: "cron",
+      workflow_id: workflowId,
+      spec: JSON.stringify({ expr: opts.expr, tz }),
+      inputs: opts.inputs ?? null,
+      next_due_at: toSqliteTs(due),
+    });
+    return `✓ trigger ${id} armed  (${opts.expr} @ ${tz})  next=${toSqliteTs(due)}  (requires "moventum serve" to be running)`;
+  }
+
+  if (kind === "webhook") {
+    const token = `whk-${randomBytes(18).toString("base64url")}`;
+    insertTrigger(db, {
+      id,
+      kind: "webhook",
+      workflow_id: workflowId,
+      spec: JSON.stringify({ token }),
+      inputs: opts.inputs ?? null,
+    });
+    return `✓ webhook trigger ${id} armed  (requires "moventum serve" to be running)\n  hook: POST http://127.0.0.1:7788/api/hooks/${token}\n  body (JSON object, ≤1 MiB) becomes the instance inputs`;
+  }
+
+  // file-watch
+  if (!opts.path) throw new Error("usage: moventum triggers add <workflowId> --kind file --path <file-or-dir> [--debounceMs 500] [--inputs '{}']");
+  const debounceMs = Math.max(0, Math.round(Number(opts.debounceMs ?? 500)));
+  if (!Number.isFinite(debounceMs)) throw new Error("debounceMs must be a number");
   insertTrigger(db, {
     id,
-    kind: "cron",
+    kind: "file",
     workflow_id: workflowId,
-    spec: JSON.stringify({ expr: opts.expr, tz }),
+    spec: JSON.stringify({ path: opts.path, debounceMs }),
     inputs: opts.inputs ?? null,
-    next_due_at: toSqliteTs(due),
   });
-  return `✓ trigger ${id} armed  (${opts.expr} @ ${tz})  next=${toSqliteTs(due)}  (requires "moventum serve" to be running)`;
+  return `✓ file-watch trigger ${id} armed  (watching ${opts.path}, debounce ${debounceMs}ms; requires "moventum serve" to be running)`;
 }
 
 export function cmdTriggersRemove(db: ReturnType<typeof initBarrel>, id: string): string {
@@ -378,18 +409,24 @@ export async function main(argv: string[]): Promise<number> {
       }
       if (sub === "add") {
         const workflowId = subRest[0];
-        if (!workflowId) throw new Error("usage: moventum triggers add <workflowId> --expr \"0 9 * * *\" [--tz Asia/Shanghai] [--inputs '{}']");
+        if (!workflowId) throw new Error("usage: moventum triggers add <workflowId> [--kind cron|webhook|file] --expr \"...\" | --path <p> [--tz TZ] [--inputs '{}']");
         const parsed = parseArgs({
           args: subRest.slice(1),
           options: {
+            kind: { type: "string" },
             expr: { type: "string" },
             tz: { type: "string" },
+            path: { type: "string" },
+            debounceMs: { type: "string" },
             inputs: { type: "string" },
           },
         });
         console.log(cmdTriggersAdd(db, workflowId, {
+          kind: parsed.values.kind,
           expr: parsed.values.expr,
           tz: parsed.values.tz,
+          path: parsed.values.path,
+          debounceMs: parsed.values.debounceMs,
           inputs: parsed.values.inputs,
         }));
         return 0;

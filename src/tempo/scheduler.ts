@@ -19,8 +19,10 @@ import {
   listOpenMissedRuns,
   newTriggerRunId,
   updateTriggerSchedule,
+  updateTriggerState,
 } from "../barrel/repository.ts";
 import { fromSqliteTs, nextDue, parseCron, toSqliteTs } from "./cron.ts";
+import { statSync } from "node:fs";
 
 type DB = ReturnType<typeof import("../barrel/repository.ts").initBarrel>;
 type Engine = Awaited<ReturnType<typeof import("../runtime.ts").createCliEngine>>;
@@ -44,7 +46,12 @@ interface SchedulerDeps {
  * create the instance with trigger metadata in inputs, run in the background.
  * Returns the instance id; throws on definition problems (caller records the error).
  */
-export function fireTrigger(deps: SchedulerDeps, trg: Record<string, unknown>): string {
+export function fireTrigger(
+  deps: SchedulerDeps,
+  trg: Record<string, unknown>,
+  extraMeta?: Record<string, unknown>,
+  overrideInputs?: Record<string, unknown>,
+): string {
   const now = deps.now ?? Date.now;
   const workflowId = String(trg.workflow_id);
   const defRow = getDefinition(deps.db, workflowId);
@@ -57,7 +64,8 @@ export function fireTrigger(deps: SchedulerDeps, trg: Record<string, unknown>): 
   }
   const inputsWithMeta = {
     ...inputs,
-    trigger: { id: String(trg.id), kind: String(trg.kind), firedAt: toSqliteTs(now()) },
+    ...(overrideInputs ?? {}),
+    trigger: { id: String(trg.id), kind: String(trg.kind), firedAt: toSqliteTs(now()), ...extraMeta },
   };
 
   const instanceId = deps.engine.createInstance(workflowId, inputsWithMeta);
@@ -85,13 +93,16 @@ export function recordTriggerTick(
   const now = deps.now ?? Date.now;
   const nowTs = toSqliteTs(now());
   let nextDueTs: string | null = null;
-  try {
-    const spec = JSON.parse(String(trg.spec)) as { expr: string; tz?: string };
-    const parsed = parseCron(spec.expr);
-    const due = nextDue(parsed, now(), spec.tz ?? "UTC");
-    nextDueTs = due !== null ? toSqliteTs(due) : null;
-  } catch {
-    nextDueTs = null; // unparseable spec: stay due-never until a human fixes the trigger
+  if (String(trg.kind) === "cron") {
+    // only cron triggers carry a schedule; webhook/file-watch stay due-never by design
+    try {
+      const spec = JSON.parse(String(trg.spec)) as { expr: string; tz?: string };
+      const parsed = parseCron(spec.expr);
+      const due = nextDue(parsed, now(), spec.tz ?? "UTC");
+      nextDueTs = due !== null ? toSqliteTs(due) : null;
+    } catch {
+      nextDueTs = null; // unparseable spec: stay due-never until a human fixes the trigger
+    }
   }
   insertTriggerRun(deps.db, {
     id: newTriggerRunId(),
@@ -125,6 +136,69 @@ export function scanMissed(deps: SchedulerDeps): number {
   return count;
 }
 
+/**
+ * file-watch scan (M-T3): poll stat() fingerprints per enabled file trigger inside the same tick.
+ * Design (docs/design/triggers.md): stat polling, never fs.watch (native watcher crashes take the
+ * process down; a stat read cannot). First sight of a path only records the fingerprint (a serve
+ * restart must not replay an old change); changes after that fire after debounceMs of stability.
+ * State lives in triggers.state (scheduler-private, not exposed via the API).
+ */
+export function scanFileTriggers(deps: SchedulerDeps): number {
+  const now = deps.now ?? Date.now;
+  let fired = 0;
+  for (const trg of listEnabledTriggers(deps.db)) {
+    if (trg.kind !== "file") continue;
+    let spec: { path?: string; debounceMs?: number };
+    let state: { fp?: string; pendingSince?: number; pendingFp?: string } = {};
+    try { spec = JSON.parse(String(trg.spec)); } catch { continue; }
+    try { state = JSON.parse(String(trg.state ?? "{}")); } catch { state = {}; }
+    if (!spec.path) continue;
+
+    let fp: string;
+    try {
+      const st = statSync(spec.path);
+      fp = `${st.mtimeMs}:${st.size}`;
+    } catch {
+      fp = "missing"; // path gone → also a state change (e.g. a build artifact removed)
+    }
+
+    if (state.fp === undefined) {
+      // first observation after arming/restart: baseline only, never fire
+      updateTriggerState(deps.db, String(trg.id), { fp });
+      continue;
+    }
+
+    if (fp === state.fp) {
+      if (state.pendingSince === undefined) continue; // quiet, nothing pending
+      // fingerprint matches the confirmed baseline again before the window elapsed (change
+      // reverted, or editor wrote identical content): cancel the pending window
+      updateTriggerState(deps.db, String(trg.id), { fp });
+      continue;
+    }
+
+    // fp differs from the confirmed baseline
+    if (state.pendingFp === fp && state.pendingSince !== undefined) {
+      // same pending change still visible: fire once the debounce window has elapsed
+      const debounceMs = Math.max(0, spec.debounceMs ?? 500);
+      if (now() - state.pendingSince < debounceMs) continue;
+      try {
+        const instanceId = fireTrigger(deps, trg as unknown as Record<string, unknown>, { file: { path: spec.path, fingerprint: fp } });
+        recordTriggerTick(deps, trg as unknown as Record<string, unknown>, "fired", `file changed: ${spec.path}`, instanceId);
+        updateTriggerState(deps.db, String(trg.id), { fp });
+        fired++;
+      } catch (err) {
+        recordTriggerTick(deps, trg as unknown as Record<string, unknown>, "error", err instanceof Error ? err.message : String(err));
+        updateTriggerState(deps.db, String(trg.id), { fp }); // do not loop on a broken workflow: same fingerprint
+      }
+      continue;
+    }
+
+    // brand-new change: (re)start the debounce window with the new fingerprint pending
+    updateTriggerState(deps.db, String(trg.id), { fp: state.fp, pendingSince: now(), pendingFp: fp });
+  }
+  return fired;
+}
+
 /** Start the 1s scheduler loop inside the serve process. Returns a stop handle. */
 export function startScheduler(deps: SchedulerDeps): SchedulerHandle {
   const now = deps.now ?? Date.now;
@@ -154,6 +228,9 @@ export function startScheduler(deps: SchedulerDeps): SchedulerHandle {
           log(`trigger ${String(trg.id)} fire failed: ${err instanceof Error ? err.message : String(err)}`);
         }
       }
+      // M-T3: file-watch triggers share the tick (stat polling, debounced, never fs.watch)
+      const fileFired = scanFileTriggers(deps);
+      if (fileFired > 0) log(`${fileFired} file-watch trigger(s) fired`);
     } finally {
       ticking = false;
     }

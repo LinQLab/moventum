@@ -371,17 +371,17 @@
     </div>
   </section>
 
-  <!-- triggers (M-T1 cron): schedules + missed debts -->
+  <!-- triggers (M-T1 cron, M-T2 webhook, M-T3 file-watch): schedules + missed debts -->
   <section id="view-triggers" class="hidden">
     <div class="audit-head">
       <h2>Triggers</h2>
-      <span class="hint">cron schedules fire while <code>moventum serve</code> is running &mdash; missed schedules become debts for you to resolve, never auto-replayed</span>
+      <span class="hint">cron schedules &amp; webhooks fire while <code>moventum serve</code> is running &mdash; missed cron schedules become debts for you to resolve, never auto-replayed</span>
     </div>
     <div id="trig-debts" class="trig-debts hidden"></div>
     <div class="table-wrap">
       <table id="trig-tbl" class="hidden">
         <thead><tr>
-          <th style="width:56px">on</th><th>workflow</th><th>schedule</th>
+          <th style="width:56px">on</th><th>workflow</th><th>kind</th><th>schedule</th>
           <th style="width:165px">next due (UTC)</th><th style="width:165px">last fired (UTC)</th><th style="width:210px">actions</th>
         </tr></thead>
         <tbody id="trig-rows"></tbody>
@@ -390,9 +390,14 @@
     <div id="trig-empty" class="empty">
       <div class="big">&#9200;</div>
       <h2>No triggers yet</h2>
-      <p>Arm a cron schedule below &mdash; e.g. every day at 09:00 Shanghai: <code>0 9 * * *</code></p>
+      <p>Arm a schedule below &mdash; e.g. every day at 09:00 Shanghai: <code>0 9 * * *</code>, or expose a webhook URL.</p>
     </div>
     <div class="trig-new">
+      <select id="trig-kind" aria-label="Trigger kind" onchange="trigKindFields()">
+        <option value="cron" selected>cron</option>
+        <option value="webhook">webhook</option>
+        <option value="file">file watch</option>
+      </select>
       <select id="trig-wf" aria-label="Workflow to trigger"><option value="">loading workflows…</option></select>
       <input id="trig-expr" placeholder="0 9 * * *" spellcheck="false" aria-label="Cron expression">
       <select id="trig-tz" class="tzw" aria-label="Timezone">
@@ -406,6 +411,8 @@
         <option value="America/New_York">America/New_York</option>
         <option value="America/Los_Angeles">America/Los_Angeles</option>
       </select>
+      <input id="trig-path" class="hidden" placeholder="C:/path/to/watch" spellcheck="false" aria-label="File or directory to watch">
+      <input id="trig-debounce" class="hidden" placeholder="debounce ms (500)" spellcheck="false" aria-label="Debounce milliseconds" style="max-width:130px">
       <button id="btn-trig-add" class="primary">Arm trigger</button>
     </div>
   </section>
@@ -1071,7 +1078,19 @@ function drawTriggers(d) {
   $("trig-rows").innerHTML = triggers.map(function (t) {
     var spec = {};
     try { spec = JSON.parse(t.spec) || {}; } catch (e) { /* broken spec shows raw */ }
-    var sched = esc(spec.expr || String(t.spec)) + (spec.tz && spec.tz !== "UTC" ? ' <span class="dim" style="color:var(--fg-dim);font-size:11px">@' + esc(spec.tz) + "</span>" : "");
+    var sched;
+    if (t.kind === "webhook") {
+      // token is a secret-ish local credential: show a short prefix + copy button for the full URL
+      var shortTok = String(spec.token || "").slice(0, 9) + "&hellip;";
+      sched = 'POST <code>/api/hooks/' + shortTok + "</code> " +
+        '<button class="ghost" style="padding:1px 8px;font-size:11px" onclick="copyHookUrl(\'' + esc(spec.token || "") + '\')">copy URL</button>';
+    } else if (t.kind === "file") {
+      sched = "watch <code>" + esc(spec.path || "?") + "</code>" +
+        (spec.debounceMs !== undefined && spec.debounceMs !== 500 ? ' <span style="color:var(--fg-dim);font-size:11px">debounce ' + esc(spec.debounceMs) + "ms</span>" : "");
+    } else {
+      sched = esc(spec.expr || String(t.spec)) + (spec.tz && spec.tz !== "UTC" ? ' <span style="color:var(--fg-dim);font-size:11px">@' + esc(spec.tz) + "</span>" : "");
+    }
+    var kindBadge = { cron: "cron", webhook: "webhook", file: "file watch" }[t.kind] || esc(t.kind);
     var runs = t.runs || [];
     var lastRun = runs.length > 0 ? runs[0] : null;
     var lastCell = t.last_fired_at
@@ -1080,6 +1099,7 @@ function drawTriggers(d) {
     return "<tr>" +
       '<td><input type="checkbox" ' + (t.enabled ? "checked" : "") + ' onchange="toggleTrig(\'' + esc(t.id) + "', this.checked)\" title=\"" + (t.enabled ? "enabled" : "disabled") + '"></td>' +
       "<td><b>" + esc(t.workflow_name) + '</b> <span style="color:var(--fg-dim);font-size:11px">' + esc(t.workflow_id) + "</span></td>" +
+      '<td><span class="e-badge ' + (t.kind === "cron" ? "run" : t.kind === "webhook" ? "wait" : "ok") + '" style="font-size:10px;padding:2px 8px">' + kindBadge + "</span></td>" +
       "<td>" + sched + "</td>" +
       '<td class="time">' + (t.next_due_at ? esc(String(t.next_due_at).replace("T", " ")) : "&mdash;") + "</td>" +
       '<td class="time">' + lastCell + "</td>" +
@@ -1088,6 +1108,20 @@ function drawTriggers(d) {
       '<button onclick="removeTrig(\'' + esc(t.id) + '\')">Delete</button>' +
       "</td></tr>";
   }).join("");
+}
+function trigKindFields() {
+  var kind = $("trig-kind").value;
+  $("trig-expr").classList.toggle("hidden", kind !== "cron");
+  $("trig-tz").classList.toggle("hidden", kind !== "cron");
+  $("trig-path").classList.toggle("hidden", kind !== "file");
+  $("trig-debounce").classList.toggle("hidden", kind !== "file");
+}
+function copyHookUrl(token) {
+  var url = location.origin + "/api/hooks/" + token;
+  navigator.clipboard.writeText(url).then(
+    function () { toast("hook URL copied"); },
+    function () { toast("copy failed \u2014 URL: " + url, true); }
+  );
 }
 function toggleTrig(id, on) {
   fetch("/api/triggers/" + encodeURIComponent(id) + "/" + (on ? "enable" : "disable"), { method: "POST" })
@@ -1139,20 +1173,40 @@ function debtDismiss(runId) {
 }
 $("btn-trig-add").onclick = function () {
   var wf = $("trig-wf").value;
-  var expr = $("trig-expr").value.trim();
-  var tz = $("trig-tz").value;
+  var kind = $("trig-kind").value;
   if (!wf) { toast("pick a workflow first", true); return; }
-  if (!expr) { toast("enter a cron expression, e.g. 0 9 * * *", true); return; }
+  var body = { workflowId: wf, kind: kind };
+  if (kind === "cron") {
+    var expr = $("trig-expr").value.trim();
+    if (!expr) { toast("enter a cron expression, e.g. 0 9 * * *", true); return; }
+    body.expr = expr;
+    body.tz = $("trig-tz").value;
+  } else if (kind === "file") {
+    var p = $("trig-path").value.trim();
+    if (!p) { toast("enter a file or directory path to watch", true); return; }
+    body.path = p;
+    var deb = parseInt($("trig-debounce").value, 10);
+    if ($("trig-debounce").value.trim() && Number.isFinite(deb)) body.debounceMs = deb;
+  }
   fetch("/api/triggers", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ workflowId: wf, kind: "cron", expr: expr, tz: tz }),
+    body: JSON.stringify(body),
   })
     .then(function (r) { return r.json(); })
     .then(function (d) {
       if (d.error) { toast(d.error, true); return; }
-      toast("trigger armed \u2014 next due " + d.next_due_at + " UTC (serve must keep running)");
-      $("trig-expr").value = "";
+      if (kind === "cron") {
+        toast("trigger armed \u2014 next due " + d.next_due_at + " UTC (serve must keep running)");
+        $("trig-expr").value = "";
+      } else if (kind === "webhook") {
+        toast("webhook armed \u2014 URL copied to clipboard");
+        copyHookUrl(d.token);
+      } else {
+        toast("file watch armed \u2014 baseline recorded; changes after debounce fire it");
+        $("trig-path").value = "";
+        $("trig-debounce").value = "";
+      }
       showTriggers();
     })
     .catch(function (e) { toast("arm failed: " + e, true); });

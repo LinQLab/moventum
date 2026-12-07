@@ -37,7 +37,11 @@ node src/cli/cli.ts serve            # → http://127.0.0.1:7788
 - **Fail forward, never re-run side effects**: a failed instance can be **retried from the failed node** — the retry forks a new instance inheriting every completed step (the idempotency gate skips them, so side effects never run twice), the parent stays terminal for audit, and the failed node's params can be edited inline before resuming;
 - **Every action responds**: start / approve / deny / cancel / recover / rerun give toast feedback; validation errors from `/api/run` land inline in the editor;
 - **Audit trail (`#audit`)**: one cross-instance event timeline (newest first) — every finished/failed/waiting instance, every node execution, every approval decision with its reason; click a row to open that instance's drawer;
-- **Triggers (`#triggers`)**: arm a cron schedule against any definition — `0 9 * * *` every day at 09:00, timezone-aware (`Asia/Shanghai` etc.); fires through the same engine path as manual runs (approvals, audit and retries all inherit) while `moventum serve` is running; a schedule missed while serve was closed becomes a **debt banner** in the UI — *Run now* or *Dismiss*, never auto-replayed; trigger events land in the audit trail too;
+- **Triggers (`#triggers`)**: three kinds, all fired by `moventum serve` through the same engine path as manual runs (approvals, audit and retries all inherit); trigger events land in the audit trail too;
+  - **cron** — timezone-aware (`0 9 * * *` @ `Asia/Shanghai` etc.); a schedule missed while serve was closed becomes a **debt banner** in the UI — *Run now* or *Dismiss*, never auto-replayed;
+  - **webhook** — arming generates a secret token URL `POST /api/hooks/whk-…`; the JSON body (≤1 MiB) becomes the instance's top-level inputs; unknown or disabled tokens are indistinguishable from no route (404);
+  - **file watch** — poll a file or directory via stat fingerprints (never fs.watch), debounced (default 500 ms); a serve restart records a baseline instead of replaying old changes; note: if the watched path does not exist yet at arm time, its first appearance counts as a change and fires;
+- **Per-node retry policy**: declare `retry: { maxAttempts, backoffMs, backoffMultiplier, retryOn }` on any node — failed attempts each stay in the execution history, backoff waits between attempts, `retryOn` keywords (substring, case-insensitive) filter which errors retry (empty = all); with no policy, behavior is exactly as before;
 - One-click **Recover** for crashed instances; active instances (waiting/running) are never pushed out of the list by old terminal ones; empty states / editor ship a built-in node-type cheat sheet (six built-in nodes); zero dependencies (node:http + vendored CodeMirror, see `src/serve/vendor/`), binds 127.0.0.1 only, works offline.
 
 ## CLI Commands
@@ -54,6 +58,8 @@ node src/cli/cli.ts serve            # → http://127.0.0.1:7788
 | `moventum serve [--port N]` | Start the local WebUI (default 7788, binds 127.0.0.1 only) — this process also runs the trigger scheduler |
 | `moventum triggers list` | List triggers (+ missed debts with a resolve hint) |
 | `moventum triggers add <workflowId> --expr "0 9 * * *" [--tz Asia/Shanghai] [--inputs JSON]` | Arm a cron trigger (fired by `moventum serve`) |
+| `moventum triggers add <workflowId> --kind webhook` | Arm a webhook trigger; prints its hook URL (body ≤1 MiB becomes instance inputs) |
+| `moventum triggers add <workflowId> --kind file --path <p> [--debounceMs 500]` | Arm a file-watch trigger (stat-poll + debounce, restart-safe baseline) |
 | `moventum triggers enable\|disable <id>` | Arm/disarm (enable re-arms the next due from now) |
 | `moventum triggers show <id>` | Trigger detail + recent runs |
 | `moventum triggers remove <id>` | Delete a trigger |

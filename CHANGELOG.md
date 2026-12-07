@@ -6,6 +6,17 @@ All notable changes to Moventum are documented here. Format based on
 ## [Unreleased]
 
 ### Added
+- **Webhook triggers (M-T2)** — arming generates a secret-token URL (`POST /api/hooks/whk-…`);
+  the JSON body (≤1 MiB) becomes the instance's top-level inputs; unknown or disabled tokens are
+  indistinguishable from no route (404); oversized bodies get 413.
+- **File-watch triggers (M-T3)** — stat-fingerprint polling (never fs.watch), debounced (default
+  500 ms), restart-safe baseline (a serve restart never replays old changes); a vanished path is
+  itself a state change.
+- **Per-node retry policy** — `retry: { maxAttempts, backoffMs, backoffMultiplier, retryOn }` on
+  any node is now consumed by the engine: each attempt keeps its own execution record (full
+  history), backoff waits between attempts (`backoffMs * multiplier^(attempt-1)`), `retryOn`
+  keywords (substring, case-insensitive) filter which errors retry (empty = all). Without a
+  policy, behavior is unchanged.
 - **Cron triggers (M-T1)** — arm any definition on a schedule: tz-aware cron parser (zero deps),
   in-`serve` scheduler loop, missed schedules become a **debt banner** (Run now / Dismiss, never
   auto-replayed), trigger events (`fired/missed/error`) join the audit trail as a fourth source.

@@ -26,6 +26,7 @@
  */
 
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
+import { randomBytes } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -46,6 +47,7 @@ import {
   setTriggerEnabled,
   listOpenMissedRuns,
   dismissTriggerRun,
+  findEnabledWebhookTriggerByToken,
   listTriggerRuns,
   newTriggerId,
   updateTriggerSchedule,
@@ -53,7 +55,7 @@ import {
 import { createCliEngine } from "../runtime.ts";
 import { validateDefinition } from "../train/validate.ts";
 import { parseCron, nextDue, assertValidTz, toSqliteTs } from "../tempo/cron.ts";
-import { startScheduler, fireTriggerNow, type SchedulerHandle } from "../tempo/scheduler.ts";
+import { startScheduler, fireTriggerNow, fireTrigger, recordTriggerTick, type SchedulerHandle } from "../tempo/scheduler.ts";
 import type { TrainDefinition, WorkflowInstance } from "../train/types.ts";
 
 const UI_PATH = join(dirname(fileURLToPath(import.meta.url)), "ui.html");
@@ -82,11 +84,21 @@ function json(res: ServerResponse, status: number, body: unknown): void {
   res.end(payload);
 }
 
-async function readBody(req: IncomingMessage): Promise<string> {
+async function readBody(req: IncomingMessage, maxBytes?: number): Promise<string> {
   const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(chunk as Buffer);
+  let total = 0;
+  for await (const chunk of req) {
+    total += (chunk as Buffer).length;
+    if (maxBytes !== undefined && total > maxBytes) {
+      throw new BodyTooLargeError(`body exceeds ${maxBytes} bytes`);
+    }
+    chunks.push(chunk as Buffer);
+  }
   return Buffer.concat(chunks).toString("utf-8");
 }
+
+/** Thrown by readBody when the caller-declared cap is exceeded (mapped to HTTP 413). */
+class BodyTooLargeError extends Error {}
 
 export function startServe(options: ServeOptions = {}): Promise<ServeHandle> {
   const host = options.host ?? "127.0.0.1";
@@ -327,53 +339,121 @@ export function startServe(options: ServeOptions = {}): Promise<ServeHandle> {
       if (req.method === "POST" && path === "/api/triggers") {
         const body = JSON.parse((await readBody(req)) || "{}") as {
           workflowId?: string;
-          kind?: string;
-          expr?: string;
-          tz?: string;
+          kind?: string; // 'cron' (default) | 'webhook' | 'file'
+          expr?: string; // cron
+          tz?: string; // cron
+          path?: string; // file
+          debounceMs?: number; // file
           inputs?: Record<string, unknown>;
         };
         const workflowId = body.workflowId;
-        if (!workflowId || body.kind !== undefined && body.kind !== "cron") {
-          json(res, 400, { error: "body must be { workflowId, expr, tz?, inputs? } (kind defaults to cron)" });
+        const kind = body.kind ?? "cron";
+        if (!workflowId || !["cron", "webhook", "file"].includes(kind)) {
+          json(res, 400, { error: "body must be { workflowId, kind?: cron|webhook|file, ...kind params }" });
           return;
         }
         if (!getDefinition(db, workflowId)) {
           json(res, 404, { error: `workflow definition not found: ${workflowId}` });
           return;
         }
-        if (typeof body.expr !== "string") {
-          json(res, 400, { error: "expr (5-field cron) is required" });
-          return;
-        }
-        let parsed;
-        try {
-          parsed = parseCron(body.expr);
-        } catch (err) {
-          json(res, 400, { error: err instanceof Error ? err.message : String(err) });
-          return;
-        }
-        const tz = body.tz ?? "UTC";
-        try {
-          assertValidTz(tz);
-        } catch {
-          json(res, 400, { error: `unknown timezone: ${tz}` });
-          return;
-        }
-        const due = nextDue(parsed, Date.now(), tz);
-        if (due === null) {
-          json(res, 400, { error: "expression never fires within 366 days (check day-of-month/month combination)" });
-          return;
-        }
+
         const id = newTriggerId();
+        let spec: Record<string, unknown>;
+        let nextDueTs: string | null = null;
+
+        if (kind === "cron") {
+          if (typeof body.expr !== "string") {
+            json(res, 400, { error: "expr (5-field cron) is required" });
+            return;
+          }
+          let parsed;
+          try {
+            parsed = parseCron(body.expr);
+          } catch (err) {
+            json(res, 400, { error: err instanceof Error ? err.message : String(err) });
+            return;
+          }
+          const tz = body.tz ?? "UTC";
+          try {
+            assertValidTz(tz);
+          } catch {
+            json(res, 400, { error: `unknown timezone: ${tz}` });
+            return;
+          }
+          const due = nextDue(parsed, Date.now(), tz);
+          if (due === null) {
+            json(res, 400, { error: "expression never fires within 366 days (check day-of-month/month combination)" });
+            return;
+          }
+          spec = { expr: body.expr, tz };
+          nextDueTs = toSqliteTs(due);
+        } else if (kind === "webhook") {
+          // server-generated token (secrets module keeps ids unguessable); shown once in the UI
+          spec = { token: `whk-${randomBytes(18).toString("base64url")}` };
+        } else {
+          // file-watch
+          if (typeof body.path !== "string" || !body.path.trim()) {
+            json(res, 400, { error: "path (file or directory to watch) is required" });
+            return;
+          }
+          const debounceMs = Number(body.debounceMs ?? 500);
+          if (!Number.isFinite(debounceMs) || debounceMs < 0) {
+            json(res, 400, { error: "debounceMs must be a non-negative number" });
+            return;
+          }
+          spec = { path: body.path, debounceMs: Math.round(debounceMs) };
+        }
+
         insertTrigger(db, {
           id,
-          kind: "cron",
+          kind,
           workflow_id: workflowId,
-          spec: JSON.stringify({ expr: body.expr, tz }),
+          spec: JSON.stringify(spec),
           inputs: body.inputs && typeof body.inputs === "object" ? JSON.stringify(body.inputs) : null,
-          next_due_at: toSqliteTs(due),
+          next_due_at: nextDueTs ?? undefined,
         });
-        json(res, 200, { id, next_due_at: toSqliteTs(due) });
+        json(res, 200, { id, ...spec, next_due_at: nextDueTs });
+        return;
+      }
+
+      // ── POST /api/hooks/<token> (M-T2 webhook) ─────────────
+      // Fail-closed discovery: an unknown or disabled token is indistinguishable from no route (404).
+      // Body (JSON, ≤1 MiB) becomes the instance inputs; 204-style minimal ack on success.
+      const hm = path.match(/^\/api\/hooks\/([A-Za-z0-9_-]+)$/);
+      if (req.method === "POST" && hm) {
+        const token = decodeURIComponent(hm[1]);
+        const trg = findEnabledWebhookTriggerByToken(db, token);
+        if (!trg) { json(res, 404, { error: "not found" }); return; }
+        let raw: string;
+        try {
+          raw = await readBody(req, 1024 * 1024); // 1 MiB cap
+        } catch (err) {
+          if (err instanceof BodyTooLargeError) { json(res, 413, { error: err.message }); return; }
+          throw err;
+        }
+        let inputs: Record<string, unknown> = {};
+        if (raw && raw.trim()) {
+          try {
+            const parsedBody = JSON.parse(raw) as unknown;
+            if (parsedBody === null || typeof parsedBody !== "object" || Array.isArray(parsedBody)) {
+              json(res, 400, { error: "webhook body must be a JSON object" });
+              return;
+            }
+            inputs = parsedBody as Record<string, unknown>;
+          } catch {
+            json(res, 400, { error: "webhook body must be valid JSON" });
+            return;
+          }
+        }
+        try {
+          const instanceId = fireTrigger({ db, engine }, trg as unknown as Record<string, unknown>, undefined, inputs);
+          recordTriggerTick({ db, engine }, trg as unknown as Record<string, unknown>, "fired", "webhook", instanceId);
+          json(res, 200, { instanceId });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          recordTriggerTick({ db, engine }, trg as unknown as Record<string, unknown>, "error", msg);
+          json(res, 400, { error: msg });
+        }
         return;
       }
 

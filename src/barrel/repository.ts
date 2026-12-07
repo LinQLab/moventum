@@ -20,7 +20,16 @@ export function initBarrel(): DB {
   const schemaPath = join(__dirname, "schema.sql");
   const schema = readFileSync(schemaPath, "utf-8");
   db.exec(schema);
+  ensureColumn(db, "triggers", "state", "TEXT"); // pre-0.2.0 databases lack the file-watch state column
   return db;
+}
+
+/** Idempotent lightweight migration: add a column if the table predates it (CREATE IF NOT EXISTS won't). */
+function ensureColumn(db: DB, table: string, column: string, ddlType: string): void {
+  const cols = all(db, `PRAGMA table_info(${table})`) as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === column)) {
+    run(db, `ALTER TABLE ${table} ADD COLUMN ${column} ${ddlType}`);
+  }
 }
 
 // ── Workflow definitions ─────────────────────────────────
@@ -443,6 +452,19 @@ export function updateTriggerSchedule(
   if (sets.length === 0) return;
   args.push(id);
   run(db, `UPDATE triggers SET ${sets.join(", ")} WHERE id = ?`, args);
+}
+
+/** Webhook lookup for POST /api/hooks/<token> — token match, enabled only (fail-closed 404 otherwise). */
+export function findEnabledWebhookTriggerByToken(db: DB, token: string) {
+  const rows = all(db, "SELECT * FROM triggers WHERE kind = 'webhook' AND enabled = 1");
+  return rows.find((r) => {
+    try { return (JSON.parse(String(r.spec)) as { token?: string }).token === token; } catch { return false; }
+  });
+}
+
+/** Persist scheduler-private state (file-watch fingerprint / debounce bookkeeping). */
+export function updateTriggerState(db: DB, id: string, state: unknown) {
+  run(db, "UPDATE triggers SET state = ? WHERE id = ?", [JSON.stringify(state), id]);
 }
 
 export function insertTriggerRun(

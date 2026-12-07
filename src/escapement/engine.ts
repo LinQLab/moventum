@@ -38,6 +38,18 @@ export function getHandler(type: MoventumNodeType): NodeHandler | undefined {
   return handlers.get(type);
 }
 
+// ── Node retry policy: retryOn matcher ──────────────────
+/**
+ * Should an error message trigger the next attempt?
+ * Empty/absent retryOn retries every error; otherwise the message (lowercased) must contain
+ * at least one keyword (also lowercased) — e.g. retryOn: ["timeout", "econn"].
+ */
+export function matchesRetryOn(retryOn: string[], message: string): boolean {
+  if (!retryOn || retryOn.length === 0) return true;
+  const msg = message.toLowerCase();
+  return retryOn.some((kw) => msg.includes(kw.toLowerCase()));
+}
+
 // ── Topological sort (Kahn's algorithm, reachable subgraph from entryNodeId) ──
 export function topoSort(nodes: TrainNode[], entryId: TrainId): TrainNode[] {
   const nodeMap = new Map<TrainId, TrainNode>(nodes.map((n) => [n.id, n]));
@@ -102,12 +114,16 @@ export class MoventumEngine {
 
   constructor(
     db: ReturnType<typeof import("../barrel/repository.ts").initBarrel>,
-    options: { gate?: GateProvider; strike?: StrikeEmitter } = {},
+    options: { gate?: GateProvider; strike?: StrikeEmitter; sleep?: (ms: number) => Promise<void> } = {},
   ) {
     this.db = db;
     this.gate = options.gate ?? null;
     this.strike = options.strike ?? null;
+    this.sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   }
+
+  /** Backoff wait between node retry attempts (injectable for tests). */
+  private sleep: (ms: number) => Promise<void>;
 
   /** Emit a Strike event: swallow every exception (reporting never blocks the engine). */
   private report(event: StrikeEvent): void {
@@ -272,131 +288,146 @@ export class MoventumEngine {
         return instance;
       }
 
-      // ── Idempotency gate (write-ahead intent) ───────────────
-      // Before every side-effecting node, check the execution record:
-      //   terminal exists → checkpoint recovery skips; started residue → crashed mid-execution,
-      //   side-effect outcome unknown: non-idempotent node fails safe to error, idempotent node reuses the record and reruns.
-      const attempt = 1; // increments once retry policy lands
-      const execId = nodeExecutionId(instanceId, node.id, attempt);
-      const existing = getNodeExecution(this.db, execId);
+      // ── Idempotency gate + node execution, with per-node retry policy ──
+      // Each attempt gets its own execution record (`<instance>:<node>:<attempt>`), so a retry
+      // never collides with the idempotency gate and the full attempt history stays visible.
+      // A failed attempt is settled as error (history), then — if the node declares a retry
+      // policy, attempts remain and the error matches retryOn — the engine waits backoff and
+      // starts the next attempt through the same gate. Empty retryOn retries every error.
+      let attempt = 1;
 
-      if (existing && existing.status !== "started") {
-        // Terminal already exists (checkpoint recovery) → do not execute again
-        continue;
-      }
+      while (true) {
+        const execId = nodeExecutionId(instanceId, node.id, attempt);
+        const existing = getNodeExecution(this.db, execId);
 
-      if (existing && existing.status === "started" && !node.idempotent) {
-        // Side effect may have happened and cannot be safely rerun → fail-safe to a human
-        instance.status = transfer(instance.status, "error");
-        updateInstanceStatus(this.db, instanceId, "error");
-        this.report({ kind: "instance.terminal", instanceId, outcome: "error", ts: this.now() });
-        instance.error = {
-          nodeId: node.id,
-          message:
-            `Node "${node.id}" has an unresolved execution intent (crashed mid-side-effect, outcome unknown) ` +
-            `and does not declare idempotent. After manual review: delete the execution record to retry, or declare idempotent: true in the definition.`,
-          code: "INTENT_UNRESOLVED",
-          timestamp: this.now(),
-          retryable: false,
-        };
-        return instance;
-      }
+        if (existing && existing.status !== "started") {
+          // Terminal already exists (checkpoint recovery) → do not execute again
+          break;
+        }
 
-      if (!existing) {
-        // First execution: write the pre-execution intent (basis for crash recovery)
-        insertNodeIntent(this.db, {
-          id: execId,
-          instance_id: instanceId,
-          node_id: node.id,
-          node_type: node.type,
-          input: JSON.stringify(node.params),
-          attempt,
-        });
-      }
-      // existing.started + idempotent → reuse the same record and rerun directly
-
-      // ── Regulator: intercept requiresGate nodes before execution (pre phase, fail-closed) ──
-      if (this.gate && requiresGate(node.type)) {
-        const gateResult = await this.gate.check({
-          phase: "pre",
-          nodeId: node.id,
-          nodeType: node.type,
-          action: node.type.split(".").pop() ?? node.type,
-          payload: node.params,
-        });
-
-        if (!gateResult.passed) {
-          const findingText = gateResult.findings.map((f) => `${f.rule}: ${f.message}`).join("; ");
-          // Gate block = node not executed, no side effects: settle the intent record directly as error
-          resolveNodeIntent(
-            this.db,
-            execId,
-            "error",
-            JSON.stringify({ findings: gateResult.findings, provider: gateResult.provider }),
-            0,
-          );
+        if (existing && existing.status === "started" && !node.idempotent) {
+          // Side effect may have happened and cannot be safely rerun → fail-safe to a human
           instance.status = transfer(instance.status, "error");
           updateInstanceStatus(this.db, instanceId, "error");
           this.report({ kind: "instance.terminal", instanceId, outcome: "error", ts: this.now() });
           instance.error = {
             nodeId: node.id,
-            message: findingText || "gate blocked",
-            code: "GATE_BLOCKED",
-            timestamp: new Date().toISOString(),
+            message:
+              `Node "${node.id}" has an unresolved execution intent (crashed mid-side-effect, outcome unknown) ` +
+              `and does not declare idempotent. After manual review: delete the execution record to retry, or declare idempotent: true in the definition.`,
+            code: "INTENT_UNRESOLVED",
+            timestamp: this.now(),
             retryable: false,
           };
           return instance;
         }
-      }
 
-      // Regular node: execute
-      const handler = handlers.get(node.type);
-      if (!handler) {
-        // No handler — mark as skipped (no side effects, intent settles directly)
-        resolveNodeIntent(this.db, execId, "skipped", JSON.stringify({ reason: "no handler registered" }), 0);
-        continue;
-      }
+        if (!existing) {
+          // First execution: write the pre-execution intent (basis for crash recovery)
+          insertNodeIntent(this.db, {
+            id: execId,
+            instance_id: instanceId,
+            node_id: node.id,
+            node_type: node.type,
+            input: JSON.stringify(node.params),
+            attempt,
+          });
+        }
+        // existing.started + idempotent → reuse the same record and rerun directly
 
-      const startTime = Date.now();
-      let result: NodeExecutionResult;
+        // ── Regulator: intercept requiresGate nodes before execution (pre phase, fail-closed) ──
+        if (this.gate && requiresGate(node.type)) {
+          const gateResult = await this.gate.check({
+            phase: "pre",
+            nodeId: node.id,
+            nodeType: node.type,
+            action: node.type.split(".").pop() ?? node.type,
+            payload: node.params,
+          });
 
-      try {
-        result = await handler(node, ctx);
-      } catch (err) {
-        result = {
-          nodeId: node.id,
-          status: "error",
-          output: { error: String(err) },
-          durationMs: Date.now() - startTime,
-          timestamp: new Date().toISOString(),
-        };
-      }
+          if (!gateResult.passed) {
+            const findingText = gateResult.findings.map((f) => `${f.rule}: ${f.message}`).join("; ");
+            // Gate block = node not executed, no side effects: settle the intent record directly as error
+            resolveNodeIntent(
+              this.db,
+              execId,
+              "error",
+              JSON.stringify({ findings: gateResult.findings, provider: gateResult.provider }),
+              0,
+            );
+            instance.status = transfer(instance.status, "error");
+            updateInstanceStatus(this.db, instanceId, "error");
+            this.report({ kind: "instance.terminal", instanceId, outcome: "error", ts: this.now() });
+            instance.error = {
+              nodeId: node.id,
+              message: findingText || "gate blocked",
+              code: "GATE_BLOCKED",
+              timestamp: new Date().toISOString(),
+              retryable: false,
+            };
+            return instance;
+          }
+        }
 
-      // Intent settle: UPDATE in place to terminal (same record, idempotency key never drifts)
-      resolveNodeIntent(
-        this.db,
-        execId,
-        result.status,
-        JSON.stringify(result.output),
-        result.durationMs,
-      );
+        // Regular node: execute
+        const handler = handlers.get(node.type);
+        if (!handler) {
+          // No handler — mark as skipped (no side effects, intent settles directly)
+          resolveNodeIntent(this.db, execId, "skipped", JSON.stringify({ reason: "no handler registered" }), 0);
+          break;
+        }
 
-      // Save output for downstream nodes
-      ctx.previousOutputs.set(node.id, result.output);
+        const startTime = Date.now();
+        let result: NodeExecutionResult;
 
-      // If the node failed, instance → error
-      if (result.status === "error") {
-        instance.status = transfer(instance.status, "error");
-        updateInstanceStatus(this.db, instanceId, "error");
-        this.report({ kind: "instance.terminal", instanceId, outcome: "error", ts: this.now() });
-        instance.error = {
-          nodeId: node.id,
-          message: (result.output.error as string) ?? "node execution failed",
-          code: "NODE_ERROR",
-          timestamp: result.timestamp,
-          retryable: false,
-        };
-        return instance;
+        try {
+          result = await handler(node, ctx);
+        } catch (err) {
+          result = {
+            nodeId: node.id,
+            status: "error",
+            output: { error: String(err) },
+            durationMs: Date.now() - startTime,
+            timestamp: new Date().toISOString(),
+          };
+        }
+
+        // Intent settle: UPDATE in place to terminal (same record, idempotency key never drifts)
+        resolveNodeIntent(
+          this.db,
+          execId,
+          result.status,
+          JSON.stringify(result.output),
+          result.durationMs,
+        );
+
+        // If the node failed: retry per the node's policy, else instance → error
+        if (result.status === "error") {
+          const retry = node.retry;
+          const errMsg = String((result.output as { error?: unknown }).error ?? "node execution failed");
+          if (retry && attempt < retry.maxAttempts && matchesRetryOn(retry.retryOn, errMsg)) {
+            const delayMs = Math.round(retry.backoffMs * Math.pow(retry.backoffMultiplier, attempt - 1));
+            if (delayMs > 0) await this.sleep(delayMs);
+            attempt++;
+            continue; // next attempt re-enters the gate with a fresh execId; error record stays in history
+          }
+          ctx.previousOutputs.set(node.id, result.output);
+          instance.status = transfer(instance.status, "error");
+          updateInstanceStatus(this.db, instanceId, "error");
+          this.report({ kind: "instance.terminal", instanceId, outcome: "error", ts: this.now() });
+          instance.error = {
+            nodeId: node.id,
+            message: errMsg,
+            code: "NODE_ERROR",
+            timestamp: result.timestamp,
+            retryable: false,
+          };
+          return instance;
+        }
+
+        // Save output for downstream nodes
+        ctx.previousOutputs.set(node.id, result.output);
+        break; // attempt settled successfully — move on to the next node
       }
 
       // Update current node (for checkpoint recovery)
