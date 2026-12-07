@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/brand/lockup.svg" alt="Moventum" width="420"></p>
+
 # Moventum
 
 **Moventum** — **local trusted automation engine**: dangerous operations go behind human approval, and every step stays on a replayable timeline. AgentForge portfolio member (nornpass / moventum / fleet-console / quality-layer). **Independent open-source product**: anyone, on their own machine, describes a flow in one JSON file — run shell, write files, pause for human approval, recover from power loss — every step auditable, side effects never duplicated.
