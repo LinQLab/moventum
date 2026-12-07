@@ -14,6 +14,11 @@ All notable changes to Moventum are documented here. Format based on
   `[DONE]` ends the loop cleanly, 4xx stops fail-closed (no retry against a vanished run),
   network errors/5xx reconnect with exponential backoff. Injectable fetch/sleep for tests
   (mock SSE server: 6 cases incl. mid-stream drop → gap-fill).
+- **HTTP strike sink implemented** (`src/strike/sinks.ts`) — `httpSink` now POSTs StrikeEvents
+  to a receiver endpoint (fleet-console `POST /api/strike`, accepts single/JSONL), replacing the
+  throw-skeleton. Failures throw → the reporter re-enqueues (5s cycle), so a down receiver never
+  blocks or drops events. Paired with the new AgentForge `fleet-console` minimal receiver
+  (independent repo, `POST /api/strike` + `GET /api/events`, optional bearer auth, JSONL store).
 - **Webhook triggers (M-T2)** — arming generates a secret-token URL (`POST /api/hooks/whk-…`);
   the JSON body (≤1 MiB) becomes the instance's top-level inputs; unknown or disabled tokens are
   indistinguishable from no route (404); oversized bodies get 413.

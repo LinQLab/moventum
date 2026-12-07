@@ -405,7 +405,7 @@ export interface StrikeSink { emit(event: StrikeEvent): Promise<void>; }
 
 ## 七、开放问题
 
-1. **fleet-console 代码位置**（AgentForge 下未命中）——决定 Strike HTTP sink 实现时机；T10 前尽量确认，否则先落进程内 sink。
+1. ~~**fleet-console 代码位置**（AgentForge 下未命中）~~ **已解决（2026-12-07）**：`AgentForge/fleet-console/` 已立独立仓库（零依赖 node http 接收端，`POST /api/strike` + `GET /api/events`，契约即 StrikeEvent 五类）；Moventum `httpSink` 已实装对接。
 2. **域名/组织 T+0**：按 `MOVENTUM-OPEN-IDENTITY-PLAN.md` 执行（组织 + moventum.dev + npm 锁名）。
 3. **UI 落点**：`AutomationPage.tsx` 已存在，Tick 订阅状态（如"本会话已固化为工作流 X"）是否进该页留作 Phase 5 讨论，不阻塞 MVP。
 

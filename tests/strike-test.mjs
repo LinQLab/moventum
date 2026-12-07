@@ -143,9 +143,30 @@ describe("T10: StrikeReporter", () => {
     const reporter = new StrikeReporter(httpSink({ endpoint: "http://localhost/x" }), { flushIntervalMs: 0 });
     reporter.emit({ kind: "instance.started", instanceId: "i1", workflowId: "w", ts: "t" });
 
-    await reporter.flush(); // httpSink throws "not implemented"
+    await reporter.flush(); // unreachable endpoint → fetch throws
     assert.equal(reporter.stats().queued, 1); // retained, not dropped
     assert.ok(reporter.stats().flushed === 0);
+  });
+
+  test("httpSink POSTs to a receiver; non-2xx throws (reporter re-enqueues)", async () => {
+    const received = [];
+    let mode = "ok";
+    const fetchImpl = async (endpoint, init) => {
+      received.push({ endpoint, body: JSON.parse(init.body) });
+      return { ok: mode === "ok", status: mode === "ok" ? 202 : 500 };
+    };
+    const sink = httpSink({ endpoint: "http://fleet.test/api/strike", fetchImpl });
+
+    await sink.emit({ kind: "instance.started", instanceId: "i9", workflowId: "w9", ts: "t" });
+    assert.equal(received.length, 1);
+    assert.equal(received[0].body.kind, "instance.started");
+    assert.equal(received[0].endpoint, "http://fleet.test/api/strike");
+
+    mode = "fail";
+    await assert.rejects(
+      () => sink.emit({ kind: "instance.terminal", instanceId: "i9", outcome: "error", ts: "t" }),
+      /HTTP 500/,
+    );
   });
 });
 

@@ -33,23 +33,37 @@ export function memorySink(): { events: StrikeEvent[]; sink: StrikeSink } {
   };
 }
 
-// ── httpSink shape reserved (implemented when fleet-console integration lands) ──
+// ── httpSink: fleet-console (or any HTTP receiver) ───────
 export interface HttpSinkOptions {
-  /** fleet-console receiver endpoint (POST JSONL or single event) */
+  /** fleet-console receiver endpoint (POST JSON, e.g. http://127.0.0.1:7780/api/strike) */
   endpoint: string;
-  /** Request headers (e.g. auth) */
+  /** Request headers (e.g. { authorization: "Bearer <token>" }) */
   headers?: Record<string, string>;
+  /** Injectable fetch (tests). */
+  fetchImpl?: typeof fetch;
 }
 
 /**
- * HTTP sink skeleton: the current version throws "not implemented" — the reporter catches it and
- * re-enqueues, so configuring it before integration does not crash the engine; events just sit in the queue.
- * The fetch implementation lands once the fleet-console endpoint is decided (plan §7 open question).
+ * HTTP sink: POSTs each StrikeEvent as one JSON object to the receiver endpoint
+ * (fleet-console `POST /api/strike` accepts single objects, arrays and JSONL).
+ * A failed emit throws — the reporter catches it and re-enqueues (5s flush cycle),
+ * so a temporarily down receiver never blocks or loses events; configuring this
+ * sink before the receiver exists is safe: events just sit in the queue.
  */
-export function httpSink(_options: HttpSinkOptions): StrikeSink {
+export function httpSink(options: HttpSinkOptions): StrikeSink {
+  const fetchImpl = options.fetchImpl ?? fetch;
   return {
-    emit(): void {
-      throw new Error("httpSink not implemented yet — fleet-console endpoint pending");
+    async emit(event: StrikeEvent): Promise<void> {
+      const res = await fetchImpl(options.endpoint, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...options.headers },
+        body: JSON.stringify(event),
+      });
+      if (!res.ok && res.status !== 207) {
+        // 207 = partial batch verdict (single event rejected) → surface as failure so
+        // the reporter retries; the receiver is append-only so a retry never duplicates.
+        throw new Error(`strike http sink: receiver returned HTTP ${res.status}`);
+      }
     },
   };
 }
