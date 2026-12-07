@@ -65,6 +65,10 @@ export function loadDefinitionFile(filePath: string): TrainDefinition {
     const detail = result.errors.map((e) => `  - ${e.path}: ${e.message}`).join("\n");
     throw new Error(`workflow definition invalid:\n${detail}`);
   }
+  for (const w of result.warnings) {
+    // non-blocking: the run will work, but unreachable nodes are almost always an authoring mistake
+    console.warn(`  warning: ${w.path}: ${w.message}`);
+  }
   return raw as TrainDefinition;
 }
 

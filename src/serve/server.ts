@@ -22,7 +22,7 @@
  *   POST /api/triggers/debts/:runId/dismiss   Dismiss one missed-run debt
  *   DELETE /api/triggers/:id          Delete a trigger
  *   POST /api/run                     { workflow: <TrainDefinition> } import and execute
- *   POST /api/validate                { workflow: <TrainDefinition> } → { valid, errors } (no side effects)
+ *   POST /api/validate                { workflow: <TrainDefinition> } → { valid, errors, warnings } (no side effects)
  */
 
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
@@ -439,7 +439,7 @@ export function startServe(options: ServeOptions = {}): Promise<ServeHandle> {
           return;
         }
         const check = validateDefinition(raw as TrainDefinition);
-        json(res, 200, { valid: check.ok, errors: check.errors });
+        json(res, 200, { valid: check.ok, errors: check.errors, warnings: check.warnings });
         return;
       }
 

@@ -1195,7 +1195,7 @@ $("btn-close").onclick = function () {
 };
 $("wf-filter").onchange = function () { drawInstances(allInstances); };
 
-/* ④ live lint: JSON syntax errors inline (exact line), structural errors via POST /api/validate */
+/* ④ live lint: JSON syntax errors inline (exact line), structural errors + warnings via POST /api/validate */
 function lintWorkflow(value, update) {
   var anns = [];
   if (!value.trim()) { update(anns); return; }
@@ -1212,16 +1212,20 @@ function lintWorkflow(value, update) {
     body: JSON.stringify({ workflow: wf })
   }).then(function (r) { return r.json(); }).then(function (d) {
     if (d.error) { anns.push({ message: d.error, severity: "error", from: { line: 0, ch: 0 } }); update(anns); return; }
-    (d.errors || []).forEach(function (err) {
-      var line = 0;
-      var nm = String(err.path || "").match(/^nodes\.([^.]+)/);
-      if (nm) { // point at the offending node's "id": "..." line when findable
-        var idx = value.indexOf('"id": "' + nm[1] + '"');
-        if (idx < 0) idx = value.indexOf('"id":"' + nm[1] + '"');
-        if (idx >= 0) line = value.slice(0, idx).split("\n").length - 1;
-      }
-      anns.push({ message: err.path + ": " + err.message, severity: "error", from: { line: line, ch: 0 } });
-    });
+    function pushList(list, severity) {
+      (list || []).forEach(function (err) {
+        var line = 0;
+        var nm = String(err.path || "").match(/^nodes\.([^.]+)/);
+        if (nm) { // point at the offending node's "id": "..." line when findable
+          var idx = value.indexOf('"id": "' + nm[1] + '"');
+          if (idx < 0) idx = value.indexOf('"id":"' + nm[1] + '"');
+          if (idx >= 0) line = value.slice(0, idx).split("\n").length - 1;
+        }
+        anns.push({ message: err.path + ": " + err.message, severity: severity, from: { line: line, ch: 0 } });
+      });
+    }
+    pushList(d.errors, "error");
+    pushList(d.warnings, "warning"); // e.g. unreachable nodes — never blocks, but shows yellow
     update(anns);
   }).catch(function () { update(anns); /* server unreachable — stay quiet */ });
 }

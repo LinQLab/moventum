@@ -80,11 +80,15 @@ fire(trg):
 
 ## 4. 分期
 
-| 期 | 内容 | 规模 |
-|----|------|------|
-| M-T1 | triggers 表 + cron（tz-aware 解析器自带，~80 行）+ 调度循环 + CLI 四命令 + 欠账事件 | 2-3 天 |
-| M-T2 | webhook 端点（token 鉴权、body→inputs、1MB 上限）+ UI 触发器页（列表/开关/立即触发/欠账横幅） | 2 天 |
-| M-T3 | file-watch（stat diff + debounce）+ per-trigger catchUp 语义 | 1-2 天 |
+> 状态（2026-12-07）：**M-T1 已实装**（commit 4267062，`src/tempo/cron.ts` + `scheduler.ts`，
+> 实测欠账语义与到点自动 fire 均验证通过）。注意一处与原设计的偏差：UI 触发器页
+> （列表/开关/立即触发/欠账横幅）提前随 M-T1 一起交付了（原计划在 M-T2）。
+
+| 期 | 内容 | 规模 | 状态 |
+|----|------|------|------|
+| M-T1 | triggers 表 + cron（tz-aware 解析器自带，~80 行）+ 调度循环 + CLI 四命令 + 欠账事件 | 2-3 天 | ✅ 已实装（4267062） |
+| M-T2 | webhook 端点（token 鉴权、body→inputs、1MB 上限）+ UI 触发器页增补（webhook 类型） | 2 天 | 待做 |
+| M-T3 | file-watch（stat diff + debounce）+ per-trigger catchUp 语义 | 1-2 天 | 待做 |
 
 ## 5. 明确不做（本轮）
 

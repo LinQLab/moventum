@@ -301,6 +301,23 @@ describe("moventum serve", () => {
     const okBody = await okRes.json();
     assert.equal(okBody.valid, true);
     assert.deepEqual(okBody.errors, []);
+    assert.deepEqual(okBody.warnings, [], "fully linked definition carries no warnings");
+
+    // unreachable node → warning in the payload (the editor lint renders it yellow, non-blocking)
+    const warnDef = {
+      ...good,
+      nodes: [
+        ...good.nodes,
+        { id: "orphan", type: "train.action.log", name: "Orphan", params: {} },
+      ],
+    };
+    const warnRes = await fetch(`${base()}/api/validate`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ workflow: warnDef }),
+    });
+    const warnBody = await warnRes.json();
+    assert.equal(warnBody.valid, true, "warning must not block");
+    assert.ok(warnBody.warnings.some((w) => w.path === "nodes.orphan" && /unreachable/.test(w.message)));
 
     const bad = { ...good, entryNodeId: "ghost" };
     const badRes = await fetch(`${base()}/api/validate`, {

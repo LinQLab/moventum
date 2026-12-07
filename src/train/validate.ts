@@ -6,8 +6,11 @@
  *   2. ids referenced by next / dependsOn must exist (dangling edges are rejected on import)
  *   3. no cycles (DFS three-color marking)
  *   4. retry constraints: maxAttempts >= 1, backoffMultiplier > 0
+ *   5. reachability (warning only): every node must be reachable from entryNodeId via next
+ *      edges — the engine walks next links only, so an unreachable node would be silently
+ *      skipped at run time (this actually bit a user who forgot the next chain)
  *
- * All errors carry a path so callers can report precisely.
+ * All errors carry a path so callers can report precisely. Warnings never block import.
  */
 
 import type { TrainDefinition, TrainNode, TrainId } from "./types";
@@ -20,6 +23,8 @@ export interface ValidationError {
 export interface ValidationResult {
   ok: boolean;
   errors: ValidationError[];
+  /** non-blocking findings (e.g. unreachable nodes) — shown in lint/CLI, never reject the definition */
+  warnings: ValidationError[];
 }
 
 export function validateDefinition(def: TrainDefinition): ValidationResult {
@@ -107,5 +112,31 @@ export function validateDefinition(def: TrainDefinition): ValidationResult {
     }
   }
 
-  return { ok: errors.length === 0, errors };
+  // 5. reachability (warning): walk next edges from entry; anything left out is dead code the
+  //    engine will silently skip. dependsOn deliberately does NOT create reachability — it only
+  //    orders nodes that are already on a next chain (see release-gate's build/test pair).
+  const warnings: ValidationError[] = [];
+  if (nodeMap.has(def.entryNodeId)) {
+    const reachable = new Set<TrainId>([def.entryNodeId]);
+    const queue: TrainId[] = [def.entryNodeId];
+    while (queue.length > 0) {
+      const node = nodeMap.get(queue.shift() as TrainId);
+      for (const nextId of node?.next ?? []) {
+        if (!reachable.has(nextId) && nodeMap.has(nextId)) {
+          reachable.add(nextId);
+          queue.push(nextId);
+        }
+      }
+    }
+    for (const id of nodeMap.keys()) {
+      if (!reachable.has(id)) {
+        warnings.push({
+          path: `nodes.${id}`,
+          message: `unreachable node: "${id}" is never referenced by any next chain from entryNodeId — the engine will skip it at run time`,
+        });
+      }
+    }
+  }
+
+  return { ok: errors.length === 0, errors, warnings };
 }

@@ -120,3 +120,50 @@ describe("T2: Train validator", () => {
     assert.ok(result.errors.length >= 3, `expected >=3 errors, got ${result.errors.length}`);
   });
 });
+
+describe("T2b: reachability warnings (non-blocking)", () => {
+  test("orphan node (no next chain) → warning, still ok", () => {
+    // the exact mistake that bit the e2e run: nodes present but the next chain stops early
+    const def = validDef();
+    def.nodes.push({
+      id: asTrainId("orphan"),
+      type: "train.action.log",
+      name: "Forgotten node",
+      params: {},
+    });
+    const result = validateDefinition(def);
+    assert.ok(result.ok, "unreachable node must NOT reject the definition");
+    assert.equal(result.errors.length, 0);
+    assert.equal(result.warnings.length, 1);
+    assert.match(result.warnings[0].path, /nodes\.orphan/);
+    assert.match(result.warnings[0].message, /unreachable node/);
+  });
+
+  test("dependsOn alone does NOT create reachability", () => {
+    // mirrors release-gate's shape: build has dependsOn on test, but reachability comes from next
+    const def = validDef();
+    def.nodes.push({
+      id: asTrainId("sideguy"),
+      type: "train.action.log",
+      name: "Only dependsOn",
+      params: {},
+      dependsOn: [asTrainId("read")],
+    });
+    const result = validateDefinition(def);
+    assert.ok(result.ok);
+    assert.ok(result.warnings.some((w) => w.path.includes("sideguy")), "dependsOn must not rescue reachability");
+  });
+
+  test("fully linked chain → zero warnings", () => {
+    const result = validateDefinition(validDef());
+    assert.equal(result.warnings.length, 0);
+  });
+
+  test("missing entryNodeId → reachability check skipped, no crash", () => {
+    const def = validDef();
+    def.entryNodeId = asTrainId("ghost");
+    const result = validateDefinition(def);
+    assert.ok(!result.ok);
+    assert.equal(result.warnings.length, 0, "no reachability pass without a real entry");
+  });
+});
