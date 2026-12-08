@@ -60,6 +60,16 @@ import type { TrainDefinition, WorkflowInstance } from "../train/types.ts";
 
 const UI_PATH = join(dirname(fileURLToPath(import.meta.url)), "ui.html");
 const VENDOR_DIR = join(dirname(fileURLToPath(import.meta.url)), "vendor");
+const BRAND_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "assets", "brand");
+/** Brand assets served at fixed, traversal-safe paths (name → file under assets/brand). */
+const BRAND_FILES: Record<string, { file: string; type: string }> = {
+  "favicon.ico": { file: "icon/moventum.ico", type: "image/x-icon" },
+  "icon.svg": { file: "icon/moventum-icon-round.svg", type: "image/svg+xml" },
+  "icon-192.png": { file: "icon/icon-round-192.png", type: "image/png" },
+  "icon-512.png": { file: "icon/icon-round-512.png", type: "image/png" },
+  "lockup.svg": { file: "lockup.svg", type: "image/svg+xml" },
+  "lockup-dark.svg": { file: "lockup-dark.svg", type: "image/svg+xml" },
+};
 const TEMPLATES_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "templates");
 
 const VENDOR_TYPES: Record<string, string> = {
@@ -137,6 +147,34 @@ export function startServe(options: ServeOptions = {}): Promise<ServeHandle> {
       if (req.method === "GET" && path === "/") {
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
         res.end(uiHtml);
+        return;
+      }
+
+      // ── brand assets (fixed allow-list, no path traversal) ──
+      if (req.method === "GET" && path.startsWith("/brand/")) {
+        const entry = BRAND_FILES[path.slice("/brand/".length)];
+        if (!entry) {
+          json(res, 404, { error: "brand asset not found" });
+          return;
+        }
+        try {
+          const body = readFileSync(join(BRAND_DIR, entry.file));
+          res.writeHead(200, { "Content-Type": entry.type, "Cache-Control": "public, max-age=86400" });
+          res.end(body);
+        } catch {
+          json(res, 404, { error: "brand asset missing on disk" });
+        }
+        return;
+      }
+      if (req.method === "GET" && path === "/favicon.ico") {
+        try {
+          const body = readFileSync(join(BRAND_DIR, "icon", "moventum.ico"));
+          res.writeHead(200, { "Content-Type": "image/x-icon", "Cache-Control": "public, max-age=86400" });
+          res.end(body);
+        } catch {
+          res.writeHead(404);
+          res.end();
+        }
         return;
       }
 

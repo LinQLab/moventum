@@ -3,3 +3,4 @@ dist/
 .cache/
 *.zip
 .test-moventum-*/
+RELEASE-NOTES.md
