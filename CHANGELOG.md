@@ -6,6 +6,17 @@ All notable changes to Moventum are documented here. Format based on
 ## [Unreleased]
 
 ### Added
+- **Brand system** — full icon set (`assets/brand/`, 16→1024, `.ico`, SVG sources), dual-mode
+  lockup (light/dark variants for README), and a 1280×640 social preview card. `moventum serve`
+  now serves brand assets from a fixed allow-list (`/brand/icon.svg`, `/brand/icon-*.png`,
+  `/brand/lockup*.svg`, `/favicon.ico`); the WebUI topbar shows the real mark (was a diamond
+  placeholder) and the page sets favicon + apple-touch-icon.
+- **Release-ready repo scaffolding** — MIT LICENSE, CONTRIBUTING, SECURITY policy, CI workflow
+  (typecheck + tests), issue/PR templates, README overhaul with screenshot-driven docs.
+
+## [0.2.0] - 2026-12-09
+
+### Added
 - **Official dewpoint adapter** (`src/tick/adapters/dewpoint/`) — subscribes to the dewpoint
   `/v1/chat` SSE stream (`id: <seq>` + `data: <JSON>` frames) and translates it into HostEvents
   for the TickSubscriber. First connect starts a new run (`{ messages }`) or resumes an existing

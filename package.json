@@ -1,6 +1,6 @@
 {
   "name": "moventum",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Moventum — local trusted automation engine: approval-gated dangerous operations + replayable audit (AgentForge portfolio)",
   "type": "module",
   "private": true,
