@@ -231,6 +231,7 @@ belongs to n8n/Windmill.
 ## 📚 Documentation
 
 - [`docs/MOVENTUM-PLAN.md`](docs/MOVENTUM-PLAN.md) — detailed plan (single source of truth)
+- [`KNOWN-LIMITATIONS.md`](KNOWN-LIMITATIONS.md) — what this version does **not** claim (read first)
 - [`CHANGELOG.md`](CHANGELOG.md) — notable changes per release
 - [`examples/`](examples/) — runnable workflows · [`templates/`](templates/) — scenario templates
 - Contributing: [`CONTRIBUTING.md`](CONTRIBUTING.md) · Security: [`SECURITY.md`](SECURITY.md)
