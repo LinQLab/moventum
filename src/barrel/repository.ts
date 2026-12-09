@@ -5,6 +5,7 @@
  * This module executes schema.sql to create tables and provides CRUD interfaces.
  */
 
+import { timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -454,11 +455,18 @@ export function updateTriggerSchedule(
   run(db, `UPDATE triggers SET ${sets.join(", ")} WHERE id = ?`, args);
 }
 
-/** Webhook lookup for POST /api/hooks/<token> — token match, enabled only (fail-closed 404 otherwise). */
+/** Webhook lookup for POST /api/hooks/<token> — token match, enabled only (fail-closed 404 otherwise).
+ *  Compares in constant time (timingSafeEqual) so an armed token can't be
+ *  discovered byte-by-byte through response-latency differences. */
 export function findEnabledWebhookTriggerByToken(db: DB, token: string) {
   const rows = all(db, "SELECT * FROM triggers WHERE kind = 'webhook' AND enabled = 1");
+  const probe = Buffer.from(String(token), "utf8");
   return rows.find((r) => {
-    try { return (JSON.parse(String(r.spec)) as { token?: string }).token === token; } catch { return false; }
+    try {
+      const t = (JSON.parse(String(r.spec)) as { token?: string }).token;
+      if (!t || typeof t !== "string" || t.length !== token.length) return false;
+      return timingSafeEqual(Buffer.from(t, "utf8"), probe);
+    } catch { return false; }
   });
 }
 

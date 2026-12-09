@@ -5,6 +5,17 @@ All notable changes to Moventum are documented here. Format based on
 
 ## [Unreleased]
 
+### Security
+- Webhook trigger tokens are now compared in **constant time** (`crypto.timingSafeEqual`,
+  `src/barrel/repository.ts`) — an armed token can no longer be discovered byte-by-byte
+  via response-latency timing on `POST /api/hooks/<token>`. Empty/prefix-collision tokens
+  rejected; disabled triggers still fail-closed 404. 3 regression tests added.
+
+### Changed
+- **Release hygiene (pre-publication scrub)** — internal planning docs sanitized:/n  repository topology, host-platform references and scenario-domain naming in
+  `docs/MOVENTUM-PLAN.md` / `docs/OPEN-IDENTITY-PLAN.md`; superseded internal MVP draft
+  (`docs/archive/`) removed from the tree (history retained in git). README/CLI unchanged.
+
 ### Added
 - **Brand system** — full icon set (`assets/brand/`, 16→1024, `.ico`, SVG sources), dual-mode
   lockup (light/dark variants for README), and a 1280×640 social preview card. `moventum serve`

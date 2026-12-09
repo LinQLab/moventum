@@ -124,3 +124,28 @@ describe("T1: Barrel schema and CRUD", () => {
     assert.equal(appr.decided_by, "user");
   });
 });
+
+// ── Webhook token lookup: correctness + fail-closed semantics ──
+import { insertTrigger, findEnabledWebhookTriggerByToken } from "../src/barrel/repository.ts";
+
+describe("webhook token lookup", () => {
+  before(() => {
+    insertTrigger(db, { id: "trg-token-ok", kind: "webhook", workflow_id: "def-1",
+      enabled: 1, spec: JSON.stringify({ token: "whk-correct-token" }) });
+    insertTrigger(db, { id: "trg-token-off", kind: "webhook", workflow_id: "def-1",
+      enabled: 0, spec: JSON.stringify({ token: "whk-disabled-token" }) });
+  });
+  test("matches the armed token", () => {
+    const hit = findEnabledWebhookTriggerByToken(db, "whk-correct-token");
+    assert.ok(hit);
+    assert.equal(hit.id, "trg-token-ok");
+  });
+  test("rejects unknown and disabled tokens (fail-closed 404)", () => {
+    assert.equal(findEnabledWebhookTriggerByToken(db, "whk-unknown-token"), undefined);
+    assert.equal(findEnabledWebhookTriggerByToken(db, "whk-disabled-token"), undefined);
+  });
+  test("rejects empty and prefix-collision tokens", () => {
+    assert.equal(findEnabledWebhookTriggerByToken(db, ""), undefined);
+    assert.equal(findEnabledWebhookTriggerByToken(db, "whk-correct-toke"), undefined);
+  });
+});

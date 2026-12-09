@@ -1,12 +1,14 @@
 # Moventum 详细计划书
 
-> **Moventum**：**本地可信自动化引擎**——把危险操作拦在人工审批后面，把每一步留在可回放的时间线上。目标用户 A 类（本地自动化个人开发者）为主；B 类（Agent 编排者）经适配层验证需求。**独立开源产品定位**（对齐 nornpass：开源、宿主无关），引擎能力保持通用，产品叙事垂直（不说"通用工作流引擎"）。MistCode 是第一个宿主适配器的目标平台，不是产品归属。
+> **Moventum**：**本地可信自动化引擎**——把危险操作拦在人工审批后面，把每一步留在可回放的时间线上。目标用户 A 类（本地自动化个人开发者）为主；B 类（Agent 编排者）经适配层验证需求。**独立开源产品定位**：开源、宿主无关，引擎能力保持通用，产品叙事垂直（不说"通用工作流引擎"）。任何宿主通过契约接入，产品不从属于任何宿主。
 >
-> 本计划取代并归档 `WORKFLOW-MVP.md`（其结论全部继承，契约层按真实事件名重写）。
->
-> Source spec: `docs/archive/WORKFLOW-MVP.md`（首版）+ n8n/Temporal/Airflow 调研（品牌链见 §一）。
 
-> **仓库拓扑（2026-12-04 独立化）**：Moventum 是 **AgentForge 组合内的独立仓库**（`AgentForge/moventum/`，与 nornpass/fleet-console 平级），不与 MistCode 主库混布。引擎契约 agent 无关——任何宿主通过 handler 注册表接入：事件源适配器（`src/tick/adapters/`）、HITL 审批回调都在**宿主侧或适配器层**实现，引擎零改动。本仓库自带 SQLite 驱动（`src/barrel/sqlite.ts`，node:sqlite + `MOVENTUM_DATA_DIR`），零原生依赖。
+> 本计划为唯一事实源（首版 MVP 计划的结论全部继承，契约层按真实事件名重写）。
+>
+
+> 参考调研：n8n / Temporal / Airflow（品牌链见 §一）。
+
+> **仓库拓扑（2026-12-04 独立化）**：Moventum 是**独立仓库**，走"本地可信自动化"垂直定位，不做又一个通用工作流引擎。引擎契约宿主无关——任何宿主通过 handler 注册表接入：事件源适配器（`src/tick/adapters/`）、HITL 审批回调都在**宿主侧或适配器层**实现，引擎零改动。本仓库自带 SQLite 驱动（`src/barrel/sqlite.ts`，node:sqlite + `MOVENTUM_DATA_DIR`），零原生依赖。
 
 ## 〇-A、架构纪律（2026-12-04 审查冻结，不可漂移）
 
@@ -21,7 +23,7 @@
 ## 〇、仓库结构
 
 ```
-AgentForge/moventum/
+moventum/
 ├── package.json          # type:module，零运行时依赖
 ├── tsconfig.json         # ES2022 strict，allowImportingTsExtensions
 ├── src/
@@ -42,7 +44,7 @@ AgentForge/moventum/
 
 | 层级 | 名 | 隐喻 | 落点目录（本仓库） | 职责 |
 |------|----|------|----------|------|
-| 整体产品 | **Moventum** | 使之动者（拉丁词根 + 动量） | `AgentForge/moventum/` | 品牌母体 |
+| 整体产品 | **Moventum** | 使之动者（拉丁词根 + 动量） | 仓库根 | 品牌母体 |
 | 1 | **Train** | 齿轮列（齿轮序列） | `src/train/` | 工作流定义 DSL（TS 声明式） |
 | 2 | **Escapement** | 擒纵机构（节拍控制） | `src/escapement/` | 执行引擎状态机 |
 | 3 | **Tick** | 滴答（滴答声） |  `src/tick/`（官方适配器在 `adapters/`）| dewpoint SSE 事件绑定 |
@@ -68,11 +70,11 @@ AgentForge/moventum/
 
 | 项 | 来源 | 用法 |
 |----|------|------|
-| 26 种真实 Agent 事件 | `src/state/types.ts` `AgentEventType` | Tick 直接消费真实事件，不做二次发明 |
+| 26 种真实 Agent 事件 | 宿主事件词典（`AgentEventType`） | Tick 直接消费真实事件，不做二次发明 |
 | SSE 增量补帧 | dewpoint.mjs `id:` 行 + `seq` | Last-Event-ID 断线续传 |
-| HITL 审批面 | `HitlCard` + `interactionStore`（`hitl`/`hitlDecision`） | `approval_required` 事件直接触发，等 decide 事件 |
-| SQLite 驱动模式 | MistCode `server/storage/sqlite.mjs`（node:sqlite + WAL） | 已移植为本仓库 `src/barrel/sqlite.ts`（MOVENTUM_DATA_DIR） |
-| nornpass 契约 | v1.0.0 `run(task, scenario) → RunResult`，场景域 `dogfood-mistcode` | 门禁调用面 |
+| HITL 审批契约 | `approval_required` / `approval_resolved` 事件对 | 前者触发 waiting，等 decide 事件 |
+| SQLite 驱动模式 | node:sqlite + WAL 持久化实践 | 已实现为 `src/barrel/sqlite.ts`（`MOVENTUM_DATA_DIR`） |
+| 门禁契约 | `run(task, scenario) → RunResult` | 门禁调用面 |
 | 测试链路 | node:test（`node tests/xxx.mjs`） | 零依赖原生链路 |
 
 ## 三、架构与依赖图
@@ -295,7 +297,7 @@ interface GateResult {
 export async function runGate(input: GateInput): Promise<GateResult>;
 ```
 
-- 调 nornpass runner `run(task, scenario) → RunResult`，场景域 `dogfood-mistcode`；
+- 调门禁 runner `run(task, scenario) → RunResult`（官方 provider：nornpass）；
 - **fail-closed**：gate 调用失败（异常/超时）→ `passed: false`，finding 提示"门禁不可用，拒绝执行"；
 - 调用点：`train.action.writeFile` 执行前（写前门禁）+ `git_summary` 后（验证门禁，verifyDiff 语义）；
 - finding 全量写入 `node_executions.error` 与 `WorkflowTrace.nornpassReport`。
@@ -319,7 +321,7 @@ export interface StrikeSink { emit(event: StrikeEvent): Promise<void>; }
 ### 4.7 Case — 打包（随宿主分发）
 
 - Moventum 本体是零依赖库（`npm pack` 可独立分发）；打包进宿主产品是**宿主集成动作**，不是 Moventum 的发布义务；
-- 当宿主为 MistCode 时：登记打包清单 + 随 NSIS 出包，版本对齐由宿主侧决定；
+- 宿主侧登记打包清单 + 随宿主出包，版本对齐由宿主侧决定；
 - 出包验证标准（任何宿主同构）：安装后引擎四模块（Train/Escapement/Barrel/Regulator）可加载，冒烟工作流可跑通。
 
 ## 五、任务分解（垂直切片，每任务单会话可完成）
@@ -380,7 +382,7 @@ export interface StrikeSink { emit(event: StrikeEvent): Promise<void>; }
   - 验证：vitest 用例（pass/block/fail-closed 三态）+ 一次真实 dogfood 场景
   - 文件：`gate.ts` + `tests/moventum/gate.test.ts`（2 文件，S）
   - 依赖：T4
-- [ ] **T10 · Strike + Case**：`strike/events.ts` 进程内 sink + flush；宿主集成适配（当宿主为 MistCode 时登记打包清单）
+- [ ] **T10 · Strike + Case**：`strike/events.ts` 进程内 sink + flush；宿主集成适配（按宿主契约登记打包清单）
   - 验收：四类 StrikeEvent 产出可观测（日志文件）；出包含 Moventum 模块，验证 `npm run build` + installer 冒烟
   - 验证：vitest sink 用例 + build + installer 安装启动冒烟
   - 文件：`strike/events.ts` + `tests/moventum/strike.test.ts` + `package.json`（版本 bump）（3 文件，M）
@@ -405,8 +407,8 @@ export interface StrikeSink { emit(event: StrikeEvent): Promise<void>; }
 
 ## 七、开放问题
 
-1. ~~**fleet-console 代码位置**（AgentForge 下未命中）~~ **已解决（2026-12-07）**：`AgentForge/fleet-console/` 已立独立仓库（零依赖 node http 接收端，`POST /api/strike` + `GET /api/events`，契约即 StrikeEvent 五类）；Moventum `httpSink` 已实装对接。
-2. **域名/组织 T+0**：按 `MOVENTUM-OPEN-IDENTITY-PLAN.md` 执行（组织 + moventum.dev + npm 锁名）。
+1. **已解决（2026-12-07）**：`fleet-console` 已立独立仓库（零依赖 node http 接收端，`POST /api/strike` + `GET /api/events`，契约即 StrikeEvent 五类）；Moventum `httpSink` 已实装对接。
+2. **域名/组织 T+0**：按 `OPEN-IDENTITY-PLAN.md` 执行（组织 + moventum.dev + npm 锁名）。
 3. **UI 落点**：`AutomationPage.tsx` 已存在，Tick 订阅状态（如"本会话已固化为工作流 X"）是否进该页留作 Phase 5 讨论，不阻塞 MVP。
 
 ## 八、MVP 完成定义
@@ -417,5 +419,5 @@ export interface StrikeSink { emit(event: StrikeEvent): Promise<void>; }
 - [ ] nornpass 门禁拦截越权写出，finding 可定位
 - [ ] Strike 四类事件产出可观测；fleet-console 接口（预定义）可对接
 - [ ] `vitest run src/moventum` / `tsc --noEmit` / `npm run build` 全绿，preflight 0 BLOCK
-- [ ] 宿主集成安装包冒烟通过（当宿主为 MistCode 时：NSIS 出包）
+- [ ] 宿主集成安装包冒烟通过（宿主侧安装器冒烟验证）
 - [ ] WORKFLOW-MVP.md 标记为归档，本计划书为唯一事实源
