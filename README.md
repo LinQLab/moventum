@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/brand/lockup-dark.svg">
-    <img src="assets/brand/lockup.svg" alt="Moventum" width="440">
+    <img src="assets/brand/lockup.svg" alt="Moventum" width="560">
   </picture>
 </p>
 
