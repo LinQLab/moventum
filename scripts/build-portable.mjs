@@ -66,7 +66,7 @@ function main() {
   // ── Source ───────────────────────────────────────────────
   const app = join(STAGE, "moventum");
   mkdirSync(app, { recursive: true });
-  for (const entry of ["src", "examples", "templates"]) {
+  for (const entry of ["src", "examples", "templates", "assets"]) {
     if (existsSync(join(ROOT, entry))) sh("robocopy", [join(ROOT, entry), join(app, entry), "/E", "/NFL", "/NDL", "/NJH", "/NJS", "/NP"]);
   }
   for (const entry of ["package.json", "README.md", "LICENSE"]) {

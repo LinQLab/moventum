@@ -5,6 +5,13 @@ All notable changes to Moventum are documented here. Format based on
 
 ## [Unreleased]
 
+### Fixed
+- **Portable package now ships brand assets** — `scripts/build-portable.mjs` stages
+  `assets/` into the zip, so the packaged WebUI renders the favicon, header mark and
+  lockup routes (`/brand/*`) instead of 404ing. Verified end-to-end: unzip → bundled
+  node runs the CLI → approval workflow waits/resumes → serve serves UI + brand assets
+  on a packaged copy.
+
 ### Security
 - Webhook trigger tokens are now compared in **constant time** (`crypto.timingSafeEqual`,
   `src/barrel/repository.ts`) — an armed token can no longer be discovered byte-by-byte
